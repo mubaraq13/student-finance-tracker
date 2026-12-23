@@ -49,18 +49,24 @@ export default async function ReportsPage() {
     };
   });
 
-  const sisaAccount = (accountsRes.data || []).find(
-    (a) => a.name === "Akun Sisa"
+  // Hitung sisa aktif riil dari Akun Utama (atau seluruh akun jika nama belum diset "Akun Utama")
+  const accounts = accountsRes.data || [];
+  const mainAccount = accounts.find(
+    (a) => a.name.trim().toLowerCase() === "akun utama"
   );
-  let sisaAccountBalance = 0;
+  const targetAccounts = mainAccount ? [mainAccount] : accounts;
+  const activeAccountLabel = mainAccount ? mainAccount.name : "Semua Akun";
 
-  if (sisaAccount) {
-    sisaAccountBalance = Number(sisaAccount.initial_balance) || 0;
-    for (const tx of rawTransactions as any[]) {
-      if (tx.account_id === sisaAccount.id) {
-        const amt = Number(tx.amount) || 0;
-        sisaAccountBalance += tx.type === "income" ? amt : -amt;
-      }
+  const targetAccountIds = new Set(targetAccounts.map((a) => a.id));
+  let activeRemainingBalance = targetAccounts.reduce(
+    (sum, a) => sum + (Number(a.initial_balance) || 0),
+    0
+  );
+
+  for (const tx of rawTransactions as any[]) {
+    if (targetAccountIds.has(tx.account_id)) {
+      const amt = Number(tx.amount) || 0;
+      activeRemainingBalance += tx.type === "income" ? amt : -amt;
     }
   }
 
@@ -79,18 +85,27 @@ export default async function ReportsPage() {
     created_at: r.created_at,
   }));
 
-  const currentYear = Number(
-    new Date()
-      .toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" })
-      .slice(0, 4)
+  // Total sisa uang dari rekapan tutup buku (tanpa Akun Sisa)
+  const totalRecappedRemaining = recaps.reduce(
+    (sum, r) => sum + (Number(r.swept_amount) || 0),
+    0
   );
+
+  const todayWib = new Date().toLocaleDateString("en-CA", {
+    timeZone: "Asia/Jakarta",
+  });
+  const currentYear = Number(todayWib.slice(0, 4));
+  const currentMonth = Number(todayWib.slice(5, 7));
 
   return (
     <ReportDashboard
       transactions={transactions}
       recaps={recaps}
-      sisaAccountBalance={sisaAccountBalance}
+      totalRecappedRemaining={totalRecappedRemaining}
+      activeRemainingBalance={activeRemainingBalance}
+      activeAccountLabel={activeAccountLabel}
       currentYear={currentYear}
+      currentMonth={currentMonth}
     />
   );
 }

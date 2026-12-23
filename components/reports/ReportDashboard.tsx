@@ -52,7 +52,9 @@ export interface MonthlyRecapItem {
 interface ReportDashboardProps {
   transactions?: ReportTransaction[];
   recaps?: MonthlyRecapItem[];
-  sisaAccountBalance?: number;
+  totalRecappedRemaining?: number;
+  activeRemainingBalance?: number;
+  activeAccountLabel?: string;
   currentYear?: number;
   currentMonth?: number;
 }
@@ -196,7 +198,9 @@ function getDefaultMonthWib(): number {
 export default function ReportDashboard({
   transactions = [],
   recaps = [],
-  sisaAccountBalance = 0,
+  totalRecappedRemaining = 0,
+  activeRemainingBalance = 0,
+  activeAccountLabel = "Akun Utama",
   currentYear = 2026,
   currentMonth,
 }: ReportDashboardProps) {
@@ -364,7 +368,6 @@ export default function ReportDashboard({
     selectedMonth,
   ]);
 
-  // Rincian pengeluaran per hari (Senin–Minggu) untuk mode Mingguan
   const dailyExpenseSummary = useMemo(() => {
     const shortMonth = MONTH_NAMES[selectedMonth - 1];
     const activeRange =
@@ -440,7 +443,6 @@ export default function ReportDashboard({
     selectedMonth,
   ]);
 
-  // Tabel ringkasan hari terboros untuk setiap minggu di bulan terpilih
   const weeklyRecapRows: WeeklyRecapRow[] = useMemo(() => {
     const shortMonth = MONTH_NAMES[selectedMonth - 1];
 
@@ -528,7 +530,7 @@ export default function ReportDashboard({
     if (
       mode === "current" &&
       !confirm(
-        "Tutup buku bulan berjalan sekarang? Semua saldo akun harian akan direset ke Rp0 dan sisa uangnya dipindahkan ke Akun Sisa & tabel Rekapan."
+        "Tutup buku bulan berjalan sekarang? Saldo akun akan direset ke Rp0 dan sisa uangnya langsung dicatat ke Rekapan Bulanan."
       )
     ) {
       return;
@@ -715,15 +717,18 @@ export default function ReportDashboard({
         <div className="bg-[#123C32] text-white p-5 rounded-xl border border-[#123C32]">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-[#B8D978] uppercase">
-              Saldo Akun Sisa (Rekapan)
+              Sisa Uang Rekapan
             </span>
             <PiggyBank size={18} className="text-[#B8D978]" />
           </div>
           <p className="text-xl font-bold mt-2 font-num">
-            {formatRupiah(sisaAccountBalance)}
+            {formatRupiah(totalRecappedRemaining)}
           </p>
           <p className="text-[11px] text-[#E3EDE9] mt-1">
-            Otomatis terisi tiap tanggal 1 bulan baru
+            Sisa aktif {activeAccountLabel}:{" "}
+            <strong className="font-num text-white">
+              {formatRupiah(activeRemainingBalance)}
+            </strong>
           </p>
         </div>
       </div>
@@ -981,12 +986,12 @@ export default function ReportDashboard({
           <div className="mb-4">
             <h2 className="text-base font-bold text-[#252B28]">
               {trendView === "monthly"
-                ? `Tren Tabungan Rekapan Bulanan (${periodLabel})`
+                ? `Tren Sisa Uang Rekapan Bulanan (${periodLabel})`
                 : `Tren Selisih Arus Kas Mingguan (${periodLabel})`}
             </h2>
             <p className="text-xs text-[#4A5450]">
               {trendView === "monthly"
-                ? "Akumulasi sisa saldo bulanan yang otomatis disapu ke Akun Sisa."
+                ? "Akumulasi sisa saldo dari akun utama yang tercatat otomatis setiap tutup buku."
                 : "Pergerakan selisih pemasukan dikurangi pengeluaran tiap minggu beserta kumulatifnya."}
             </p>
           </div>
@@ -1150,8 +1155,8 @@ export default function ReportDashboard({
               Arsip Rekapan Tutup Buku ({selectedYear})
             </h2>
             <p className="text-xs text-[#4A5450]">
-              Catatan resmi setiap pergantian bulan saat saldo harian direset ke
-              Rp0 dan sisa uang masuk ke Akun Sisa.
+              Catatan resmi setiap pergantian bulan saat saldo direset ke Rp0
+              dan sisa uang langsung masuk ke rekapan.
             </p>
           </div>
           <span className="self-start sm:self-auto px-2.5 py-1 text-[11px] font-bold rounded-md bg-[#E3EDE9] text-[#123C32]">

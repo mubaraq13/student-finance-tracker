@@ -13,13 +13,12 @@ export async function triggerMonthlyRecapNow(mode: "previous" | "current") {
     return { error: "Sesi habis. Silakan login kembali." };
   }
 
-  // Hitung tanggal sesuai WIB (Asia/Jakarta)
   const nowWib = new Date(
     new Date().toLocaleString("en-US", { timeZone: "Asia/Jakarta" })
   );
 
   let targetYear = nowWib.getFullYear();
-  let targetMonth = nowWib.getMonth() + 1; // 1-12
+  let targetMonth = nowWib.getMonth() + 1;
 
   if (mode === "previous") {
     targetMonth -= 1;
@@ -59,6 +58,6 @@ export async function triggerMonthlyRecapNow(mode: "previous" | "current") {
     message: `Tutup buku ${targetYear}-${String(targetMonth).padStart(
       2,
       "0"
-    )} berhasil! Saldo harian telah direset ke Rp0 dan masuk ke Akun Sisa & Rekapan.`,
+    )} berhasil! Saldo akun telah direset ke Rp0 dan sisa uang langsung tercatat ke Rekapan.`,
   };
 }
