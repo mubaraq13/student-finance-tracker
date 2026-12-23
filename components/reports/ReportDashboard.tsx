@@ -1,497 +1,1222 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
+  ResponsiveContainer,
   BarChart,
   Bar,
   XAxis,
   YAxis,
   CartesianGrid,
   Tooltip,
-  ResponsiveContainer,
+  Legend,
+  AreaChart,
+  Area,
+  PieChart,
+  Pie,
+  Cell,
 } from "recharts";
-import { Download } from "lucide-react";
-import { Transaction } from "@/types";
+import {
+  TrendingUp,
+  TrendingDown,
+  Wallet,
+  PiggyBank,
+  RefreshCw,
+  CheckCircle2,
+  CalendarDays,
+} from "lucide-react";
 import { formatRupiah } from "@/lib/utils";
-import { generateFinancialAdvice } from "@/app/(dashboard)/reports/actions";
+import { triggerMonthlyRecapNow } from "@/app/(dashboard)/reports/actions";
+
+export interface ReportTransaction {
+  id: string;
+  amount: number;
+  type: "income" | "expense";
+  transaction_date: string;
+  category_name: string;
+}
+
+export interface MonthlyRecapItem {
+  id: string;
+  year: number;
+  month: number;
+  period_label: string;
+  total_income: number;
+  total_expense: number;
+  net_cashflow: number;
+  swept_amount: number;
+  account_snapshots: Array<{ account_name: string; swept_amount: number }>;
+  created_at: string;
+}
 
 interface ReportDashboardProps {
-  transactions: Transaction[];
+  transactions?: ReportTransaction[];
+  recaps?: MonthlyRecapItem[];
+  sisaAccountBalance?: number;
+  currentYear?: number;
+  currentMonth?: number;
+}
+
+type TrendView = "monthly" | "weekly";
+
+interface TrendChartPoint {
+  label: string;
+  rentang: string;
+  pemasukan: number;
+  pengeluaran: number;
+  trenPeriode: number;
+  trenAkumulasi: number;
+}
+
+interface WeekRange {
+  num: number;
+  start: number;
+  end: number;
+}
+
+interface DailyExpensePoint {
+  shortName: string;
+  fullName: string;
+  pengeluaran: number;
+  txCount: number;
+  tanggal: string;
+  isPeak: boolean;
+}
+
+interface WeeklyRecapRow {
+  num: number;
+  rentang: string;
+  pemasukan: number;
+  pengeluaran: number;
+  peakLabel: string;
+  peakAmount: number;
 }
 
 const MONTH_NAMES = [
-  "Januari", "Februari", "Maret", "April", "Mei", "Juni",
-  "Juli", "Agustus", "September", "Oktober", "November", "Desember",
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "Mei",
+  "Jun",
+  "Jul",
+  "Agu",
+  "Sep",
+  "Okt",
+  "Nov",
+  "Des",
 ];
 
-const SHORT_MONTHS = [
-  "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
-  "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
+const MONTH_FULL_NAMES = [
+  "Januari",
+  "Februari",
+  "Maret",
+  "April",
+  "Mei",
+  "Juni",
+  "Juli",
+  "Agustus",
+  "September",
+  "Oktober",
+  "November",
+  "Desember",
 ];
 
-function parseYearMonth(dateStr: string): { year: number; monthIndex: number } {
-  const parts = dateStr.split("-");
-  return {
-    year: Number(parts[0]),
-    monthIndex: Number(parts[1]) - 1,
-  };
+const DAY_SHORT_NAMES = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
+const DAY_FULL_NAMES = [
+  "Senin",
+  "Selasa",
+  "Rabu",
+  "Kamis",
+  "Jumat",
+  "Sabtu",
+  "Minggu",
+];
+
+const PIE_COLORS = [
+  "#123C32",
+  "#2F6F5E",
+  "#7FA650",
+  "#B8D978",
+  "#D97706",
+  "#991B1B",
+  "#4A5450",
+];
+
+function formatCompactAxis(val: number): string {
+  const sign = val < 0 ? "-" : "";
+  const abs = Math.abs(val);
+  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(1)}jt`;
+  if (abs >= 1_000) return `${sign}${Math.round(abs / 1_000)}rb`;
+  return String(val);
+}
+
+function formatTooltipRange(label: unknown, payload: unknown): string {
+  const first = Array.isArray(payload) ? payload[0] : undefined;
+  const range = (first as { payload?: { rentang?: string } } | undefined)
+    ?.payload?.rentang;
+  return range || String(label ?? "");
+}
+
+function formatDailyTooltipLabel(label: unknown, payload: unknown): string {
+  const first = Array.isArray(payload) ? payload[0] : undefined;
+  const item = (first as { payload?: DailyExpensePoint } | undefined)?.payload;
+  if (!item) return String(label ?? "");
+  const base = item.tanggal
+    ? `${item.fullName}, ${item.tanggal}`
+    : item.fullName;
+  return item.txCount > 0 ? `${base} (${item.txCount} transaksi)` : base;
+}
+
+function parseDateParts(
+  dateStr: string
+): { year: number; month: number; day: number } | null {
+  if (!dateStr) return null;
+  const [yStr, mStr, dStr] = dateStr.slice(0, 10).split("-");
+  const year = Number(yStr);
+  const month = Number(mStr);
+  const day = Number(dStr);
+  if (!year || !month || !day) return null;
+  return { year, month, day };
+}
+
+function getDayIndexMonFirst(year: number, month: number, day: number): number {
+  const utcDay = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  return (utcDay + 6) % 7;
+}
+
+function getDefaultMonthWib(): number {
+  return Number(
+    new Date()
+      .toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" })
+      .slice(5, 7)
+  );
 }
 
 export default function ReportDashboard({
-  transactions,
+  transactions = [],
+  recaps = [],
+  sisaAccountBalance = 0,
+  currentYear = 2026,
+  currentMonth,
 }: ReportDashboardProps) {
-  const now = new Date();
-  const [selectedYear, setSelectedYear] = useState<number>(now.getFullYear());
-  const [selectedMonth, setSelectedMonth] = useState<string>(
-    String(now.getMonth())
-  );
-
-  const [aiAdvice, setAiAdvice] = useState<string | null>(null);
-  const [isAiLoading, setIsAiLoading] = useState(false);
+  const safeTransactions = Array.isArray(transactions) ? transactions : [];
+  const safeRecaps = Array.isArray(recaps) ? recaps : [];
 
   const availableYears = useMemo(() => {
-    const years = new Set<number>([now.getFullYear()]);
-    transactions.forEach((tx) => {
-      if (tx.transaction_date) {
-        const { year } = parseYearMonth(tx.transaction_date);
-        if (!isNaN(year)) years.add(year);
-      }
+    const yearSet = new Set<number>([currentYear]);
+    safeTransactions.forEach((tx) => {
+      const parts = parseDateParts(tx.transaction_date);
+      if (parts) yearSet.add(parts.year);
     });
-    return Array.from(years).sort((a, b) => b - a);
-  }, [transactions, now]);
+    safeRecaps.forEach((r) => {
+      if (r.year) yearSet.add(r.year);
+    });
+    return Array.from(yearSet).sort((a, b) => b - a);
+  }, [safeTransactions, safeRecaps, currentYear]);
 
-  const monthlyChartData = useMemo(() => {
-    const data = SHORT_MONTHS.map((name) => ({
-      name,
-      Pemasukan: 0,
-      Pengeluaran: 0,
-    }));
+  const [trendView, setTrendView] = useState<TrendView>("monthly");
+  const [selectedYear, setSelectedYear] = useState<number>(currentYear);
+  const [selectedMonth, setSelectedMonth] = useState<number>(
+    () => currentMonth ?? getDefaultMonthWib()
+  );
+  const [selectedWeek, setSelectedWeek] = useState<number | "all">("all");
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
-    transactions.forEach((tx) => {
-      if (!tx.transaction_date) return;
-      const { year, monthIndex } = parseYearMonth(tx.transaction_date);
+  const yearTransactions = useMemo(() => {
+    return safeTransactions.filter((tx) => {
+      const parts = parseDateParts(tx.transaction_date);
+      const isSameYear = parts?.year === selectedYear;
+      const isSweep = (tx.category_name || "").toLowerCase().includes("sweep");
+      return isSameYear && !isSweep;
+    });
+  }, [safeTransactions, selectedYear]);
 
-      if (year === selectedYear && monthIndex >= 0 && monthIndex <= 11) {
-        const amount = Number(tx.amount);
-        if (tx.type === "income") {
-          data[monthIndex].Pemasukan += amount;
-        } else if (tx.type === "expense") {
-          data[monthIndex].Pengeluaran += amount;
+  const activeTransactions = useMemo(() => {
+    if (trendView === "monthly") return yearTransactions;
+    return yearTransactions.filter(
+      (tx) => parseDateParts(tx.transaction_date)?.month === selectedMonth
+    );
+  }, [yearTransactions, trendView, selectedMonth]);
+
+  const yearRecaps = useMemo(() => {
+    return safeRecaps
+      .filter((r) => r.year === selectedYear)
+      .sort((a, b) => a.month - b.month);
+  }, [safeRecaps, selectedYear]);
+
+  const weekRanges: WeekRange[] = useMemo(() => {
+    const daysInMonth = new Date(
+      Date.UTC(selectedYear, selectedMonth, 0)
+    ).getUTCDate();
+    const ranges: WeekRange[] = [
+      { num: 1, start: 1, end: 7 },
+      { num: 2, start: 8, end: 14 },
+      { num: 3, start: 15, end: 21 },
+      { num: 4, start: 22, end: Math.min(28, daysInMonth) },
+    ];
+    if (daysInMonth > 28) {
+      ranges.push({ num: 5, start: 29, end: daysInMonth });
+    }
+    return ranges;
+  }, [selectedYear, selectedMonth]);
+
+  const effectiveWeek: number | "all" =
+    selectedWeek !== "all" && weekRanges.some((w) => w.num === selectedWeek)
+      ? selectedWeek
+      : "all";
+
+  const periodLabel =
+    trendView === "monthly"
+      ? String(selectedYear)
+      : `${MONTH_FULL_NAMES[selectedMonth - 1]} ${selectedYear}`;
+
+  const summary = useMemo(() => {
+    let totalIncome = 0;
+    let totalExpense = 0;
+
+    for (const tx of activeTransactions) {
+      const amt = Number(tx.amount) || 0;
+      if (tx.type === "income") totalIncome += amt;
+      else totalExpense += amt;
+    }
+
+    const net = totalIncome - totalExpense;
+    const savingRate =
+      totalIncome > 0 ? Math.round((net / totalIncome) * 100) : 0;
+
+    return { totalIncome, totalExpense, net, savingRate };
+  }, [activeTransactions]);
+
+  const chartData: TrendChartPoint[] = useMemo(() => {
+    if (trendView === "monthly") {
+      const recapByMonth = new Map<number, MonthlyRecapItem>();
+      yearRecaps.forEach((r) => recapByMonth.set(r.month, r));
+
+      let runningSaved = 0;
+
+      return MONTH_NAMES.map((label, idx) => {
+        const monthNum = idx + 1;
+        let pemasukan = 0;
+        let pengeluaran = 0;
+
+        for (const tx of yearTransactions) {
+          const m = parseDateParts(tx.transaction_date)?.month;
+          if (m === monthNum) {
+            if (tx.type === "income") pemasukan += Number(tx.amount) || 0;
+            else pengeluaran += Number(tx.amount) || 0;
+          }
+        }
+
+        const recap = recapByMonth.get(monthNum);
+        const sisaDisapu = recap ? Number(recap.swept_amount) || 0 : 0;
+        runningSaved += sisaDisapu;
+
+        return {
+          label,
+          rentang: `${MONTH_FULL_NAMES[idx]} ${selectedYear}`,
+          pemasukan,
+          pengeluaran,
+          trenPeriode: sisaDisapu,
+          trenAkumulasi: runningSaved,
+        };
+      });
+    }
+
+    const shortMonth = MONTH_NAMES[selectedMonth - 1];
+    let runningNet = 0;
+
+    return weekRanges.map((wk) => {
+      let pemasukan = 0;
+      let pengeluaran = 0;
+
+      for (const tx of activeTransactions) {
+        const day = parseDateParts(tx.transaction_date)?.day;
+        if (day && day >= wk.start && day <= wk.end) {
+          if (tx.type === "income") pemasukan += Number(tx.amount) || 0;
+          else pengeluaran += Number(tx.amount) || 0;
         }
       }
+
+      const weeklyNet = pemasukan - pengeluaran;
+      runningNet += weeklyNet;
+
+      return {
+        label: `Mgg ${wk.num}`,
+        rentang: `Minggu ${wk.num} (${wk.start}–${wk.end} ${shortMonth} ${selectedYear})`,
+        pemasukan,
+        pengeluaran,
+        trenPeriode: weeklyNet,
+        trenAkumulasi: runningNet,
+      };
     });
+  }, [
+    trendView,
+    yearTransactions,
+    activeTransactions,
+    yearRecaps,
+    weekRanges,
+    selectedYear,
+    selectedMonth,
+  ]);
 
-    return data;
-  }, [transactions, selectedYear]);
+  // Rincian pengeluaran per hari (Senin–Minggu) untuk mode Mingguan
+  const dailyExpenseSummary = useMemo(() => {
+    const shortMonth = MONTH_NAMES[selectedMonth - 1];
+    const activeRange =
+      effectiveWeek === "all"
+        ? null
+        : weekRanges.find((w) => w.num === effectiveWeek) || null;
 
-  const periodTransactions = useMemo(() => {
-    return transactions.filter((tx) => {
-      if (!tx.transaction_date) return false;
-      const { year, monthIndex } = parseYearMonth(tx.transaction_date);
-      const matchYear = year === selectedYear;
-      const matchMonth =
-        selectedMonth === "all" || monthIndex === Number(selectedMonth);
-      return matchYear && matchMonth;
-    });
-  }, [transactions, selectedYear, selectedMonth]);
+    const totals = Array(7).fill(0) as number[];
+    const counts = Array(7).fill(0) as number[];
+    const tanggalMap = Array(7).fill("") as string[];
 
-  const { totalIncome, totalExpense, netCashFlow, categoryBreakdown } =
-    useMemo(() => {
-      let income = 0;
-      let expense = 0;
-      const catMap: Record<string, number> = {};
+    if (activeRange) {
+      for (let d = activeRange.start; d <= activeRange.end; d++) {
+        const idx = getDayIndexMonFirst(selectedYear, selectedMonth, d);
+        tanggalMap[idx] = `${d} ${shortMonth} ${selectedYear}`;
+      }
+    }
 
-      periodTransactions.forEach((tx) => {
-        const amount = Number(tx.amount);
+    let totalScopedExpense = 0;
+
+    for (const tx of activeTransactions) {
+      if (tx.type !== "expense") continue;
+      const parts = parseDateParts(tx.transaction_date);
+      if (!parts) continue;
+      if (
+        activeRange &&
+        (parts.day < activeRange.start || parts.day > activeRange.end)
+      ) {
+        continue;
+      }
+
+      const dayIdx = getDayIndexMonFirst(parts.year, parts.month, parts.day);
+      const amt = Number(tx.amount) || 0;
+      totals[dayIdx] += amt;
+      counts[dayIdx] += 1;
+      totalScopedExpense += amt;
+    }
+
+    const maxAmount = Math.max(...totals);
+
+    const days: DailyExpensePoint[] = DAY_FULL_NAMES.map((fullName, idx) => ({
+      shortName: DAY_SHORT_NAMES[idx],
+      fullName,
+      pengeluaran: totals[idx],
+      txCount: counts[idx],
+      tanggal: tanggalMap[idx],
+      isPeak: maxAmount > 0 && totals[idx] === maxAmount,
+    }));
+
+    const peakDays = maxAmount > 0 ? days.filter((d) => d.isPeak) : [];
+    const peakPercent =
+      totalScopedExpense > 0 && maxAmount > 0
+        ? Math.round((maxAmount / totalScopedExpense) * 100)
+        : 0;
+
+    const scopeLabel = activeRange
+      ? `Minggu ${activeRange.num} (${activeRange.start}–${activeRange.end} ${shortMonth} ${selectedYear})`
+      : `Semua Minggu (${MONTH_FULL_NAMES[selectedMonth - 1]} ${selectedYear})`;
+
+    return {
+      days,
+      maxAmount,
+      peakDays,
+      peakPercent,
+      totalScopedExpense,
+      scopeLabel,
+    };
+  }, [
+    activeTransactions,
+    weekRanges,
+    effectiveWeek,
+    selectedYear,
+    selectedMonth,
+  ]);
+
+  // Tabel ringkasan hari terboros untuk setiap minggu di bulan terpilih
+  const weeklyRecapRows: WeeklyRecapRow[] = useMemo(() => {
+    const shortMonth = MONTH_NAMES[selectedMonth - 1];
+
+    return weekRanges.map((wk) => {
+      let pemasukan = 0;
+      let pengeluaran = 0;
+      const expenseByDay = new Map<number, number>();
+
+      for (const tx of activeTransactions) {
+        const parts = parseDateParts(tx.transaction_date);
+        if (!parts || parts.day < wk.start || parts.day > wk.end) continue;
+
+        const amt = Number(tx.amount) || 0;
         if (tx.type === "income") {
-          income += amount;
-        } else if (tx.type === "expense") {
-          expense += amount;
-          const catName = tx.categories?.name || "Lainnya";
-          catMap[catName] = (catMap[catName] || 0) + amount;
+          pemasukan += amt;
+        } else {
+          pengeluaran += amt;
+          expenseByDay.set(
+            parts.day,
+            (expenseByDay.get(parts.day) || 0) + amt
+          );
+        }
+      }
+
+      let peakAmount = 0;
+      let peakDates: number[] = [];
+
+      expenseByDay.forEach((val, dayNum) => {
+        if (val > peakAmount) {
+          peakAmount = val;
+          peakDates = [dayNum];
+        } else if (val === peakAmount && val > 0) {
+          peakDates.push(dayNum);
         }
       });
 
-      const breakdown = Object.entries(catMap)
-        .map(([name, amount]) => ({
-          name,
-          amount,
-          percentage: expense > 0 ? Math.round((amount / expense) * 100) : 0,
-        }))
-        .sort((a, b) => b.amount - a.amount);
+      const peakLabel =
+        peakAmount > 0
+          ? peakDates
+              .sort((a, b) => a - b)
+              .map((d) => {
+                const dayIdx = getDayIndexMonFirst(
+                  selectedYear,
+                  selectedMonth,
+                  d
+                );
+                return `${DAY_FULL_NAMES[dayIdx]} (${d} ${shortMonth})`;
+              })
+              .join(" & ")
+          : "Belum ada pengeluaran";
 
       return {
-        totalIncome: income,
-        totalExpense: expense,
-        netCashFlow: income - expense,
-        categoryBreakdown: breakdown,
+        num: wk.num,
+        rentang: `${wk.start}–${wk.end} ${shortMonth}`,
+        pemasukan,
+        pengeluaran,
+        peakLabel,
+        peakAmount,
       };
-    }, [periodTransactions]);
+    });
+  }, [activeTransactions, weekRanges, selectedYear, selectedMonth]);
 
-  const periodLabel =
-    selectedMonth === "all"
-      ? `Tahun ${selectedYear}`
-      : `${MONTH_NAMES[Number(selectedMonth)]} ${selectedYear}`;
+  const categoryBreakdown = useMemo(() => {
+    const map: Record<string, number> = {};
+    let total = 0;
 
-  const handleDownloadCSV = () => {
-    if (periodTransactions.length === 0) {
-      alert("Tidak ada data transaksi pada periode ini untuk diunduh.");
+    for (const tx of activeTransactions) {
+      if (tx.type !== "expense") continue;
+      const amt = Number(tx.amount) || 0;
+      const key = tx.category_name || "Lainnya";
+      map[key] = (map[key] || 0) + amt;
+      total += amt;
+    }
+
+    return Object.entries(map)
+      .map(([name, value]) => ({
+        name,
+        value,
+        percentage: total > 0 ? Math.round((value / total) * 100) : 0,
+      }))
+      .sort((a, b) => b.value - a.value);
+  }, [activeTransactions]);
+
+  async function handleTriggerRecap(mode: "previous" | "current") {
+    if (
+      mode === "current" &&
+      !confirm(
+        "Tutup buku bulan berjalan sekarang? Semua saldo akun harian akan direset ke Rp0 dan sisa uangnya dipindahkan ke Akun Sisa & tabel Rekapan."
+      )
+    ) {
       return;
     }
 
-    let csvContent = "Tanggal,Tipe,Kategori,Akun Kas,Deskripsi,Nominal (Rp)\n";
+    setIsSyncing(true);
+    setFeedback(null);
 
-    periodTransactions.forEach((tx) => {
-      const date = tx.transaction_date;
-      const type = tx.type === "income" ? "Pemasukan" : "Pengeluaran";
-      const category = tx.categories?.name || "-";
-      const account = tx.accounts?.name || "-";
-      const description = tx.description
-        ? `"${tx.description.replace(/"/g, '""').replace(/\n/g, " ")}"`
-        : `"-"`;
-      const amount = tx.amount;
-
-      csvContent += `${date},${type},${category},${account},${description},${amount}\n`;
-    });
-
-    csvContent += `\n`;
-    csvContent += `RINGKASAN PERIODE,${periodLabel}\n`;
-    csvContent += `Total Pemasukan,,,,,${totalIncome}\n`;
-    csvContent += `Total Pengeluaran,,,,,${totalExpense}\n`;
-    csvContent += `Net Cash Flow,,,,,${netCashFlow}\n`;
-
-    const finalCsvContent = "\uFEFF" + csvContent;
-    const blob = new Blob([finalCsvContent], {
-      type: "text/csv;charset=utf-8;",
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    const fileName = `Laporan_Keuangan_${periodLabel.replace(/\s+/g, "_")}.csv`;
-
-    link.setAttribute("href", url);
-    link.setAttribute("download", fileName);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  };
-
-  const handleAnalyzeAI = async () => {
-    if (periodTransactions.length === 0) {
-      alert("Tidak ada data transaksi untuk dianalisis pada periode ini.");
-      return;
+    try {
+      const res = await triggerMonthlyRecapNow(mode);
+      if (res?.error) {
+        setFeedback({ type: "error", text: res.error });
+      } else if (res?.message) {
+        setFeedback({ type: "success", text: res.message });
+      }
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : "Gagal menjalankan tutup buku.";
+      setFeedback({ type: "error", text: msg });
+    } finally {
+      setIsSyncing(false);
     }
-
-    setIsAiLoading(true);
-    setAiAdvice(null);
-
-    const topCategories = categoryBreakdown
-      .slice(0, 3)
-      .map((c) => `${c.name} (${c.percentage}% - ${formatRupiah(c.amount)})`)
-      .join(", ");
-
-    const summaryText = `
-      - Periode: ${periodLabel}
-      - Total Pemasukan: ${formatRupiah(totalIncome)}
-      - Total Pengeluaran: ${formatRupiah(totalExpense)}
-      - Net Cash Flow: ${formatRupiah(netCashFlow)} (${
-      netCashFlow >= 0 ? "Surplus" : "Defisit"
-    })
-      - 3 Pengeluaran Terbesar: ${topCategories || "Belum ada rincian"}
-    `;
-
-    const res = await generateFinancialAdvice(summaryText);
-
-    if (res?.error) {
-      setAiAdvice(`**Kendala Sistem:** ${res.error}`);
-    } else if (res?.advice) {
-      setAiAdvice(res.advice);
-    }
-
-    setIsAiLoading(false);
-  };
+  }
 
   return (
     <div className="space-y-6">
-      {/* Header & Filter Periode */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[#DCE1DC] pb-4">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#DCE1DC] pb-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-[#4A5450]">
-            Evaluasi Arus Kas
+            Analitik & Tutup Buku Bulanan
           </p>
           <h1 className="text-2xl font-bold text-[#252B28] mt-0.5">
-            Laporan Keuangan ({periodLabel})
+            Dashboard Laporan Keuangan
           </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center bg-white rounded-lg border border-[#DCE1DC] p-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label="Pilih Rentang Tren Grafik"
+            className="inline-flex rounded-lg border border-[#DCE1DC] bg-[#EEF1EC] p-0.5"
+          >
+            <button
+              type="button"
+              onClick={() => setTrendView("monthly")}
+              className={`min-h-[38px] px-3 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                trendView === "monthly"
+                  ? "bg-[#123C32] text-white"
+                  : "text-[#4A5450] hover:text-[#252B28]"
+              }`}
+            >
+              Bulanan
+            </button>
+            <button
+              type="button"
+              onClick={() => setTrendView("weekly")}
+              className={`min-h-[38px] px-3 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                trendView === "weekly"
+                  ? "bg-[#123C32] text-white"
+                  : "text-[#4A5450] hover:text-[#252B28]"
+              }`}
+            >
+              Mingguan
+            </button>
+          </div>
+
+          {trendView === "weekly" && (
             <select
-              aria-label="Pilih Bulan Laporan"
+              aria-label="Pilih Bulan Laporan Mingguan"
               value={selectedMonth}
               onChange={(e) => {
-                setSelectedMonth(e.target.value);
-                setAiAdvice(null);
+                setSelectedMonth(Number(e.target.value));
+                setSelectedWeek("all");
               }}
-              className="min-h-[40px] px-3 text-sm font-semibold text-[#252B28] bg-transparent cursor-pointer"
+              className="min-h-[42px] px-3 py-2 text-sm font-semibold bg-white border border-[#DCE1DC] rounded-lg text-[#252B28]"
             >
-              <option value="all">Semua Bulan (1 Tahun)</option>
-              {MONTH_NAMES.map((m, idx) => (
-                <option key={m} value={String(idx)}>
-                  {m}
+              {MONTH_FULL_NAMES.map((name, idx) => (
+                <option key={name} value={idx + 1}>
+                  {name}
                 </option>
               ))}
             </select>
+          )}
 
-            <span className="text-[#DCE1DC] px-1">|</span>
-
-            <select
-              aria-label="Pilih Tahun Laporan"
-              value={selectedYear}
-              onChange={(e) => {
-                setSelectedYear(Number(e.target.value));
-                setAiAdvice(null);
-              }}
-              className="min-h-[40px] px-3 text-sm font-semibold text-[#252B28] bg-transparent cursor-pointer font-num"
-            >
-              {availableYears.map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
-          </div>
+          <select
+            aria-label="Pilih Tahun Laporan"
+            value={selectedYear}
+            onChange={(e) => setSelectedYear(Number(e.target.value))}
+            className="min-h-[42px] px-3 py-2 text-sm font-semibold bg-white border border-[#DCE1DC] rounded-lg text-[#252B28]"
+          >
+            {availableYears.map((y) => (
+              <option key={y} value={y}>
+                Tahun {y}
+              </option>
+            ))}
+          </select>
 
           <button
             type="button"
-            onClick={handleDownloadCSV}
-            className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 bg-[#123C32] hover:bg-[#0D2B24] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer"
+            disabled={isSyncing}
+            onClick={() => handleTriggerRecap("previous")}
+            className="min-h-[42px] px-3.5 py-2 text-xs font-semibold bg-[#EEF1EC] hover:bg-[#DCE1DC] text-[#123C32] rounded-lg inline-flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
           >
-            <Download size={16} />
-            <span>Ekspor CSV</span>
+            <RefreshCw size={14} className={isSyncing ? "animate-spin" : ""} />
+            <span>Cek Rekap Bulan Lalu</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isSyncing}
+            onClick={() => handleTriggerRecap("current")}
+            className="min-h-[42px] px-3.5 py-2 text-xs font-semibold bg-[#123C32] hover:bg-[#0D2B24] text-white rounded-lg inline-flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <CheckCircle2 size={14} className="text-[#B8D978]" />
+            <span>Tutup Buku Bulan Ini</span>
           </button>
         </div>
       </div>
 
-      {/* FOCAL POINT: Ringkasan Arus Kas Bersih & Proporsi */}
-      <section
-        aria-label="Ringkasan Arus Kas Periode"
-        className="grid grid-cols-1 md:grid-cols-12 gap-4"
-      >
-        <div className="md:col-span-5 bg-[#123C32] text-white p-6 rounded-xl flex flex-col justify-between">
+      {feedback && (
+        <div
+          role="status"
+          className={`p-3.5 rounded-xl text-sm border font-medium ${
+            feedback.type === "error"
+              ? "bg-[#FCE8E8] text-[#991B1B] border-[#991B1B]/30"
+              : "bg-[#E3EDE9] text-[#123C32] border-[#123C32]/25"
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white p-5 rounded-xl border border-[#DCE1DC]">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-[#B8D978]">
-              Arus Kas Bersih (Net Cash Flow)
+            <span className="text-xs font-semibold text-[#4A5450] uppercase">
+              Total Pemasukan ({periodLabel})
             </span>
-            <span className="px-2.5 py-0.5 rounded-md bg-[#B8D978] text-[#123C32] text-xs font-bold">
-              {netCashFlow >= 0 ? "Surplus" : "Defisit"}
-            </span>
+            <TrendingUp size={18} className="text-[#123C32]" />
           </div>
-          <p className="text-3xl font-bold font-num my-4">
-            {netCashFlow < 0
-              ? `-${formatRupiah(Math.abs(netCashFlow))}`
-              : `+${formatRupiah(netCashFlow)}`}
+          <p className="text-xl font-bold text-[#123C32] mt-2 font-num">
+            +{formatRupiah(summary.totalIncome)}
           </p>
-          <p className="text-xs text-[#E3EDE9]">
-            Selisih antara total pemasukan dan pengeluaran pada {periodLabel}.
+          <p className="text-[11px] text-[#4A5450] mt-1">
+            Di luar mutasi internal tutup buku
           </p>
         </div>
 
-        <div className="md:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="bg-white p-5 rounded-xl border border-[#DCE1DC] flex flex-col justify-between">
-            <span className="text-xs font-bold uppercase text-[#4A5450]">
-              Total Pemasukan
+        <div className="bg-white p-5 rounded-xl border border-[#DCE1DC]">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-[#4A5450] uppercase">
+              Total Pengeluaran ({periodLabel})
             </span>
-            <p className="text-2xl font-bold text-[#123C32] font-num my-3">
-              {formatRupiah(totalIncome)}
-            </p>
-            <span className="text-xs text-[#4A5450]">Periode {periodLabel}</span>
+            <TrendingDown size={18} className="text-[#991B1B]" />
           </div>
-
-          <div className="bg-white p-5 rounded-xl border border-[#DCE1DC] flex flex-col justify-between">
-            <span className="text-xs font-bold uppercase text-[#4A5450]">
-              Total Pengeluaran
-            </span>
-            <p className="text-2xl font-bold text-[#991B1B] font-num my-3">
-              {formatRupiah(totalExpense)}
-            </p>
-            <span className="text-xs text-[#4A5450]">Periode {periodLabel}</span>
-          </div>
+          <p className="text-xl font-bold text-[#991B1B] mt-2 font-num">
+            -{formatRupiah(summary.totalExpense)}
+          </p>
+          <p className="text-[11px] text-[#4A5450] mt-1">
+            Akumulasi seluruh pos belanja
+          </p>
         </div>
-      </section>
 
-      {/* Panel Evaluasi & Rekomendasi Anggaran */}
-      <section
-        aria-label="Evaluasi Anggaran Otomatis"
-        className="bg-white p-5 sm:p-6 rounded-xl border border-[#DCE1DC]"
-      >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#DCE1DC]">
-          <div>
-            <h2 className="text-base font-bold text-[#252B28]">
-              Evaluasi & Saran Pengelolaan Kas
-            </h2>
-            <p className="text-xs text-[#4A5450]">
-              Analisis proporsi pengeluaran dan rekomendasi penghematan untuk{" "}
-              {periodLabel}.
-            </p>
+        <div className="bg-white p-5 rounded-xl border border-[#DCE1DC]">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-[#4A5450] uppercase">
+              Selisih Arus Kas
+            </span>
+            <Wallet size={18} className="text-[#123C32]" />
           </div>
-
-          <button
-            type="button"
-            onClick={handleAnalyzeAI}
-            disabled={isAiLoading || periodTransactions.length === 0}
-            className="min-h-[44px] px-4 py-2 bg-[#B8D978] hover:bg-[#a8cc64] disabled:opacity-50 text-[#123C32] text-sm font-bold rounded-lg transition-colors flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+          <p
+            className={`text-xl font-bold mt-2 font-num ${
+              summary.net >= 0 ? "text-[#123C32]" : "text-[#991B1B]"
+            }`}
           >
-            {isAiLoading ? (
-              <>
-                <span className="w-4 h-4 border-2 border-[#123C32] border-t-transparent rounded-full animate-spin" />
-                <span>Menyusun Evaluasi...</span>
-              </>
-            ) : (
-              <span>Susun Evaluasi Periode Ini</span>
-            )}
-          </button>
+            {summary.net >= 0 ? "+" : ""}
+            {formatRupiah(summary.net)}
+          </p>
+          <p className="text-[11px] text-[#4A5450] mt-1">
+            Rasio hemat: <strong>{summary.savingRate}%</strong> dari pemasukan
+          </p>
         </div>
 
-        {aiAdvice ? (
-          <div className="mt-4 p-4 bg-[#F7F8F5] rounded-lg border border-[#DCE1DC] text-[#252B28] text-sm leading-relaxed">
-            <div
-              dangerouslySetInnerHTML={{
-                __html: aiAdvice
-                  .replace(
-                    /\*\*(.*?)\*\*/g,
-                    '<strong class="text-[#123C32] font-bold">$1</strong>'
-                  )
-                  .replace(/\n/g, "<br/>"),
-              }}
-            />
+        <div className="bg-[#123C32] text-white p-5 rounded-xl border border-[#123C32]">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-[#B8D978] uppercase">
+              Saldo Akun Sisa (Rekapan)
+            </span>
+            <PiggyBank size={18} className="text-[#B8D978]" />
           </div>
-        ) : (
-          <p className="mt-4 text-xs text-[#4A5450]">
-            {periodTransactions.length === 0
-              ? "Belum ada transaksi pada periode ini untuk dievaluasi."
-              : "Tekan tombol di kanan atas untuk menyusun ringkasan evaluasi dari data mutasi periode ini."}
+          <p className="text-xl font-bold mt-2 font-num">
+            {formatRupiah(sisaAccountBalance)}
           </p>
-        )}
+          <p className="text-[11px] text-[#E3EDE9] mt-1">
+            Otomatis terisi tiap tanggal 1 bulan baru
+          </p>
+        </div>
+      </div>
+
+      <section className="bg-white p-5 rounded-xl border border-[#DCE1DC]">
+        <div className="mb-4">
+          <h2 className="text-base font-bold text-[#252B28]">
+            Grafik Arus Kas {trendView === "monthly" ? "Bulanan" : "Mingguan"} (
+            {periodLabel})
+          </h2>
+          <p className="text-xs text-[#4A5450]">
+            {trendView === "monthly"
+              ? "Perbandingan total pemasukan dan pengeluaran riil setiap bulan."
+              : "Perbandingan total pemasukan dan pengeluaran riil per minggu pada bulan terpilih."}
+          </p>
+        </div>
+
+        <div className="h-[300px] w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart
+              data={chartData}
+              margin={{ top: 10, right: 12, left: 0, bottom: 0 }}
+            >
+              <CartesianGrid strokeDasharray="3 3" stroke="#EEF1EC" />
+              <XAxis dataKey="label" tick={{ fontSize: 12, fill: "#4A5450" }} />
+              <YAxis
+                tickFormatter={formatCompactAxis}
+                tick={{ fontSize: 12, fill: "#4A5450" }}
+                width={58}
+              />
+              <Tooltip
+                labelFormatter={formatTooltipRange}
+                formatter={(value) => formatRupiah(Number(value ?? 0))}
+                contentStyle={{
+                  borderRadius: "10px",
+                  borderColor: "#DCE1DC",
+                  fontSize: "12px",
+                }}
+              />
+              <Legend wrapperStyle={{ fontSize: "12px" }} />
+              <Bar
+                dataKey="pemasukan"
+                name="Pemasukan"
+                fill="#123C32"
+                radius={[6, 6, 0, 0]}
+              />
+              <Bar
+                dataKey="pengeluaran"
+                name="Pengeluaran"
+                fill="#991B1B"
+                radius={[6, 6, 0, 0]}
+              />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
       </section>
 
-      {/* Grafik & Tabel Proporsi Kategori */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Grafik Tren Bulanan */}
-        <section className="lg:col-span-7 bg-white p-5 rounded-xl border border-[#DCE1DC] min-w-0">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+      {trendView === "weekly" && (
+        <section className="bg-white p-5 rounded-xl border border-[#DCE1DC] space-y-5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-[#252B28]">
-                Tren Bulanan ({selectedYear})
+              <h2 className="text-base font-bold text-[#252B28] flex items-center gap-2">
+                <CalendarDays size={18} className="text-[#991B1B]" />
+                Pengeluaran per Hari & Hari Paling Banyak Keluar
               </h2>
-              <p className="text-xs text-[#4A5450]">
-                Perbandingan pemasukan dan pengeluaran Januari s.d. Desember
+              <p className="text-xs text-[#4A5450] mt-0.5">
+                Cakupan: {dailyExpenseSummary.scopeLabel}
               </p>
             </div>
-            <div className="flex items-center gap-4 text-xs font-medium text-[#252B28]">
-              <span className="flex items-center gap-1.5">
-                <span className="w-3 h-3 rounded-xs bg-[#123C32] inline-block" />
-                Pemasukan
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="w-3 h-3 rounded-xs bg-[#B8D978] border border-[#123C32]/30 inline-block" />
-                Pengeluaran
-              </span>
+
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSelectedWeek("all")}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                  effectiveWeek === "all"
+                    ? "bg-[#123C32] text-white border-[#123C32]"
+                    : "bg-[#F7F8F5] text-[#4A5450] border-[#DCE1DC] hover:text-[#252B28]"
+                }`}
+              >
+                Semua Minggu
+              </button>
+              {weekRanges.map((wk) => (
+                <button
+                  key={wk.num}
+                  type="button"
+                  onClick={() => setSelectedWeek(wk.num)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                    effectiveWeek === wk.num
+                      ? "bg-[#123C32] text-white border-[#123C32]"
+                      : "bg-[#F7F8F5] text-[#4A5450] border-[#DCE1DC] hover:text-[#252B28]"
+                  }`}
+                >
+                  Mgg {wk.num}
+                </button>
+              ))}
             </div>
           </div>
 
-          <div className="w-full h-[260px] min-w-0">
+          {dailyExpenseSummary.peakDays.length > 0 ? (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-4 rounded-xl bg-[#FCE8E8] border border-[#991B1B]/20">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#991B1B]">
+                  {dailyExpenseSummary.peakDays.length > 1
+                    ? "Hari Paling Banyak Keluar (Seri)"
+                    : "Hari Paling Banyak Keluar"}
+                </p>
+                <p className="text-lg font-bold text-[#252B28] mt-0.5">
+                  {dailyExpenseSummary.peakDays
+                    .map((d) =>
+                      d.tanggal ? `${d.fullName} (${d.tanggal})` : d.fullName
+                    )
+                    .join(" & ")}
+                </p>
+              </div>
+              <div className="sm:text-right">
+                <p className="text-lg font-bold font-num text-[#991B1B]">
+                  {formatRupiah(dailyExpenseSummary.maxAmount)}
+                </p>
+                <p className="text-xs text-[#4A5450]">
+                  {dailyExpenseSummary.peakPercent}% dari total pengeluaran{" "}
+                  {effectiveWeek === "all"
+                    ? "bulan ini"
+                    : `Minggu ${effectiveWeek}`}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="p-4 rounded-xl bg-[#F7F8F5] border border-[#DCE1DC] text-sm text-[#4A5450]">
+              Belum ada catatan pengeluaran pada{" "}
+              <strong>{dailyExpenseSummary.scopeLabel}</strong>.
+            </div>
+          )}
+
+          <div className="h-[250px] w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
-                data={monthlyChartData}
-                margin={{ top: 10, right: 10, left: 0, bottom: 0 }}
+                data={dailyExpenseSummary.days}
+                margin={{ top: 10, right: 12, left: 0, bottom: 0 }}
               >
-                <CartesianGrid
-                  strokeDasharray="3 3"
-                  vertical={false}
-                  stroke="#EEF1EC"
-                />
+                <CartesianGrid strokeDasharray="3 3" stroke="#EEF1EC" />
                 <XAxis
-                  dataKey="name"
-                  axisLine={false}
-                  tickLine={false}
+                  dataKey="shortName"
                   tick={{ fontSize: 12, fill: "#4A5450" }}
                 />
                 <YAxis
-                  axisLine={false}
-                  tickLine={false}
+                  tickFormatter={formatCompactAxis}
                   tick={{ fontSize: 12, fill: "#4A5450" }}
-                  tickFormatter={(val) =>
-                    val === 0
-                      ? "0"
-                      : `${(val / 1000).toLocaleString("id-ID")}k`
-                  }
+                  width={58}
                 />
                 <Tooltip
-                  formatter={(value: unknown) => formatRupiah(Number(value))}
+                  labelFormatter={formatDailyTooltipLabel}
+                  formatter={(value) => formatRupiah(Number(value ?? 0))}
                   contentStyle={{
-                    backgroundColor: "#FFFFFF",
+                    borderRadius: "10px",
                     borderColor: "#DCE1DC",
-                    borderRadius: "8px",
-                    color: "#252B28",
                     fontSize: "12px",
                   }}
                 />
-                <Bar dataKey="Pemasukan" fill="#123C32" radius={[4, 4, 0, 0]} />
                 <Bar
-                  dataKey="Pengeluaran"
-                  fill="#B8D978"
-                  radius={[4, 4, 0, 0]}
-                />
+                  dataKey="pengeluaran"
+                  name="Pengeluaran"
+                  radius={[6, 6, 0, 0]}
+                >
+                  {dailyExpenseSummary.days.map((entry) => (
+                    <Cell
+                      key={entry.shortName}
+                      fill={
+                        entry.isPeak
+                          ? "#991B1B"
+                          : entry.pengeluaran > 0
+                          ? "#D9A7A7"
+                          : "#EEF1EC"
+                      }
+                    />
+                  ))}
+                </Bar>
               </BarChart>
+            </ResponsiveContainer>
+          </div>
+
+          <div className="border border-[#DCE1DC] rounded-xl overflow-hidden">
+            <div className="px-4 py-2.5 bg-[#EEF1EC] border-b border-[#DCE1DC] flex items-center justify-between">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[#252B28]">
+                Ringkasan Hari Terboros per Minggu ({periodLabel})
+              </h3>
+              <span className="text-[11px] text-[#4A5450]">
+                Klik baris untuk melihat grafik harinya
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#DCE1DC] text-[11px] font-bold uppercase text-[#4A5450] bg-[#F7F8F5]">
+                    <th className="py-2.5 px-4">Minggu</th>
+                    <th className="py-2.5 px-4 text-right">Pemasukan</th>
+                    <th className="py-2.5 px-4 text-right">Pengeluaran</th>
+                    <th className="py-2.5 px-4">Hari Paling Banyak Keluar</th>
+                    <th className="py-2.5 px-4 text-right">Nominal Hari Itu</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#DCE1DC] text-sm">
+                  {weeklyRecapRows.map((row) => {
+                    const isSelected = effectiveWeek === row.num;
+                    return (
+                      <tr
+                        key={row.num}
+                        onClick={() => setSelectedWeek(row.num)}
+                        className={`cursor-pointer transition-colors ${
+                          isSelected ? "bg-[#E3EDE9]/70" : "hover:bg-[#F7F8F5]"
+                        }`}
+                      >
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <span className="font-bold text-[#252B28]">
+                            Mgg {row.num}
+                          </span>
+                          <span className="text-xs text-[#4A5450] ml-2">
+                            ({row.rentang})
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-right font-num font-semibold text-[#123C32] whitespace-nowrap">
+                          +{formatRupiah(row.pemasukan)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-num font-semibold text-[#991B1B] whitespace-nowrap">
+                          -{formatRupiah(row.pengeluaran)}
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          {row.peakAmount > 0 ? (
+                            <span className="px-2 py-0.5 rounded-md bg-[#FCE8E8] text-[#991B1B] text-xs font-semibold">
+                              {row.peakLabel}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-[#4A5450]">
+                              {row.peakLabel}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right font-num font-bold text-[#991B1B] whitespace-nowrap">
+                          {row.peakAmount > 0
+                            ? formatRupiah(row.peakAmount)
+                            : "-"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <section className="bg-white p-5 rounded-xl border border-[#DCE1DC]">
+          <div className="mb-4">
+            <h2 className="text-base font-bold text-[#252B28]">
+              {trendView === "monthly"
+                ? `Tren Tabungan Rekapan Bulanan (${periodLabel})`
+                : `Tren Selisih Arus Kas Mingguan (${periodLabel})`}
+            </h2>
+            <p className="text-xs text-[#4A5450]">
+              {trendView === "monthly"
+                ? "Akumulasi sisa saldo bulanan yang otomatis disapu ke Akun Sisa."
+                : "Pergerakan selisih pemasukan dikurangi pengeluaran tiap minggu beserta kumulatifnya."}
+            </p>
+          </div>
+
+          <div className="h-[280px] w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart
+                data={chartData}
+                margin={{ top: 10, right: 12, left: 0, bottom: 0 }}
+              >
+                <defs>
+                  <linearGradient id="rekapanGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#B8D978" stopOpacity={0.75} />
+                    <stop offset="95%" stopColor="#B8D978" stopOpacity={0.05} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="#EEF1EC" />
+                <XAxis
+                  dataKey="label"
+                  tick={{ fontSize: 12, fill: "#4A5450" }}
+                />
+                <YAxis
+                  tickFormatter={formatCompactAxis}
+                  tick={{ fontSize: 12, fill: "#4A5450" }}
+                  width={58}
+                />
+                <Tooltip
+                  labelFormatter={formatTooltipRange}
+                  formatter={(value) => formatRupiah(Number(value ?? 0))}
+                  contentStyle={{
+                    borderRadius: "10px",
+                    borderColor: "#DCE1DC",
+                    fontSize: "12px",
+                  }}
+                />
+                <Legend wrapperStyle={{ fontSize: "12px" }} />
+                <Area
+                  type="monotone"
+                  dataKey="trenAkumulasi"
+                  name={
+                    trendView === "monthly"
+                      ? "Akumulasi Sisa"
+                      : "Selisih Kumulatif"
+                  }
+                  stroke="#123C32"
+                  strokeWidth={2.5}
+                  fill="url(#rekapanGrad)"
+                />
+                <Area
+                  type="monotone"
+                  dataKey="trenPeriode"
+                  name={
+                    trendView === "monthly"
+                      ? "Sisa Masuk per Bulan"
+                      : "Selisih per Minggu"
+                  }
+                  stroke="#7FA650"
+                  strokeWidth={2}
+                  fill="none"
+                />
+              </AreaChart>
             </ResponsiveContainer>
           </div>
         </section>
 
-        {/* Rincian Pengeluaran per Kategori */}
-        <section className="lg:col-span-5 bg-white p-5 rounded-xl border border-[#DCE1DC]">
-          <div className="mb-4 pb-3 border-b border-[#DCE1DC]">
+        <section className="bg-white p-5 rounded-xl border border-[#DCE1DC]">
+          <div className="mb-4">
             <h2 className="text-base font-bold text-[#252B28]">
-              Proporsi Pengeluaran ({periodLabel})
+              Komposisi Pengeluaran per Kategori ({periodLabel})
             </h2>
             <p className="text-xs text-[#4A5450]">
-              Urutan kategori dari pengeluaran terbesar
+              {trendView === "monthly"
+                ? "Persentase pos pengeluaran terbesar sepanjang tahun terpilih."
+                : "Persentase pos pengeluaran terbesar pada bulan terpilih."}
             </p>
           </div>
 
           {categoryBreakdown.length === 0 ? (
-            <div className="py-10 text-center text-sm text-[#4A5450]">
-              Belum ada pengeluaran tercatat pada periode {periodLabel}.
+            <div className="h-[280px] flex items-center justify-center text-sm text-[#4A5450]">
+              Belum ada data pengeluaran pada periode {periodLabel}.
             </div>
           ) : (
-            <div className="space-y-4">
-              {categoryBreakdown.map((item) => (
-                <div key={item.name} className="space-y-1.5">
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="font-semibold text-[#252B28]">
-                      {item.name}
-                    </span>
-                    <div className="flex items-center gap-2 font-num">
-                      <span className="text-xs font-semibold text-[#4A5450]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+              <div className="h-[240px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={categoryBreakdown}
+                      dataKey="value"
+                      nameKey="name"
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={55}
+                      outerRadius={88}
+                      paddingAngle={3}
+                    >
+                      {categoryBreakdown.map((entry, idx) => (
+                        <Cell
+                          key={entry.name}
+                          fill={PIE_COLORS[idx % PIE_COLORS.length]}
+                        />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      formatter={(value) => formatRupiah(Number(value ?? 0))}
+                      contentStyle={{
+                        borderRadius: "10px",
+                        borderColor: "#DCE1DC",
+                        fontSize: "12px",
+                      }}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+
+              <div className="space-y-2.5 max-h-[240px] overflow-y-auto pr-1">
+                {categoryBreakdown.map((item, idx) => (
+                  <div key={item.name} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="flex items-center gap-2 font-semibold text-[#252B28] truncate">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{
+                            backgroundColor:
+                              PIE_COLORS[idx % PIE_COLORS.length],
+                          }}
+                        />
+                        {item.name}
+                      </span>
+                      <span className="font-num text-[#4A5450] shrink-0">
                         {item.percentage}%
                       </span>
-                      <span className="font-bold text-[#252B28]">
-                        {formatRupiah(item.amount)}
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-[#4A5450]">
+                      <div className="w-full bg-[#EEF1EC] h-1.5 rounded-full mr-2 overflow-hidden">
+                        <div
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${item.percentage}%`,
+                            backgroundColor:
+                              PIE_COLORS[idx % PIE_COLORS.length],
+                          }}
+                        />
+                      </div>
+                      <span className="font-num font-semibold text-[#252B28] shrink-0">
+                        {formatRupiah(item.value)}
                       </span>
                     </div>
                   </div>
-                  <div className="w-full h-2 bg-[#EEF1EC] rounded-sm overflow-hidden">
-                    <div
-                      className="h-full bg-[#123C32] rounded-sm transition-all duration-300"
-                      style={{ width: `${Math.max(item.percentage, 3)}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
           )}
         </section>
       </div>
+
+      <section className="bg-white rounded-xl border border-[#DCE1DC] overflow-hidden">
+        <div className="p-5 border-b border-[#DCE1DC] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-[#252B28]">
+              Arsip Rekapan Tutup Buku ({selectedYear})
+            </h2>
+            <p className="text-xs text-[#4A5450]">
+              Catatan resmi setiap pergantian bulan saat saldo harian direset ke
+              Rp0 dan sisa uang masuk ke Akun Sisa.
+            </p>
+          </div>
+          <span className="self-start sm:self-auto px-2.5 py-1 text-[11px] font-bold rounded-md bg-[#E3EDE9] text-[#123C32]">
+            {yearRecaps.length} Bulan Terekap
+          </span>
+        </div>
+
+        {yearRecaps.length === 0 ? (
+          <div className="p-8 text-center text-sm text-[#4A5450]">
+            Belum ada arsip tutup buku untuk tahun {selectedYear}. Arsip akan
+            terbentuk otomatis setiap tanggal 1 bulan baru, atau klik{" "}
+            <strong>Tutup Buku Bulan Ini</strong> untuk uji coba.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-[#EEF1EC] border-b border-[#DCE1DC] text-xs font-bold uppercase text-[#252B28]">
+                  <th className="py-3 px-4">Periode</th>
+                  <th className="py-3 px-4 text-right">Pemasukan</th>
+                  <th className="py-3 px-4 text-right">Pengeluaran</th>
+                  <th className="py-3 px-4 text-right">Sisa Masuk Rekapan</th>
+                  <th className="py-3 px-4">Rincian Akun Direset</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#DCE1DC] text-sm">
+                {yearRecaps.map((rec) => (
+                  <tr key={rec.id} className="hover:bg-[#F7F8F5]">
+                    <td className="py-3.5 px-4 font-bold text-[#252B28] whitespace-nowrap">
+                      {MONTH_NAMES[rec.month - 1]} {rec.year}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-num font-semibold text-[#123C32] whitespace-nowrap">
+                      +{formatRupiah(Number(rec.total_income))}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-num font-semibold text-[#991B1B] whitespace-nowrap">
+                      -{formatRupiah(Number(rec.total_expense))}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-num font-bold text-[#123C32] whitespace-nowrap">
+                      {formatRupiah(Number(rec.swept_amount))}
+                    </td>
+                    <td className="py-3.5 px-4 text-xs text-[#4A5450]">
+                      {Array.isArray(rec.account_snapshots) &&
+                      rec.account_snapshots.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {rec.account_snapshots.map((snap, idx) => (
+                            <span
+                              key={idx}
+                              className="px-2 py-0.5 rounded bg-[#EEF1EC] text-[#252B28] font-medium"
+                            >
+                              {snap.account_name}:{" "}
+                              {formatRupiah(Number(snap.swept_amount))}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span>Saldo akun Rp0</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

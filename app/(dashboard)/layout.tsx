@@ -2,28 +2,28 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { LogOut } from "lucide-react";
 import { DesktopNavLinks, MobileBottomNav } from "@/components/layout/NavMenu";
+import FinanceChatbot from "@/components/shared/FinanceChatbot";
 
 export default async function DashboardLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
-  // 1. Inisialisasi Supabase Server (Kita tahu ini berfungsi normal)
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
 
-  // Jika tidak ada user, tendang ke halaman login
   if (!user) {
     redirect("/login");
   }
 
+  // Otomatis cek & jalankan tutup buku bulan lalu jika sudah masuk bulan baru
+  await supabase.rpc("check_and_run_my_monthly_recap");
+
   const email = user.email || "Mahasiswa";
   const initials = email.substring(0, 2).toUpperCase();
 
-  // 2. INLINE SERVER ACTION: Fungsi Keluar Sesi ditanam langsung di sini!
-  // Tidak perlu import file actions.ts dari luar.
   async function handleSignOut() {
     "use server";
     const supabaseServer = await createClient();
@@ -69,7 +69,6 @@ export default async function DashboardLayout({
               </p>
             </div>
           </div>
-          {/* Panggil fungsi di dalam form */}
           <form action={handleSignOut}>
             <button
               type="submit"
@@ -100,7 +99,6 @@ export default async function DashboardLayout({
           >
             {initials}
           </div>
-          {/* Panggil fungsi di dalam form */}
           <form action={handleSignOut}>
             <button
               type="submit"
@@ -123,6 +121,9 @@ export default async function DashboardLayout({
 
       {/* Bottom Navigation Bar untuk Mobile */}
       <MobileBottomNav />
+
+      {/* Chatbot AI Mengambang */}
+      <FinanceChatbot />
     </div>
   );
 }

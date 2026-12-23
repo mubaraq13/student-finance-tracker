@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
-import { Search, Pencil, Trash2, Eye, X } from "lucide-react";
+import { useState, useMemo, useEffect, useRef } from "react";
+import { Search, Pencil, Trash2, Eye, X, Camera } from "lucide-react";
 import Link from "next/link";
 import { Account, Category, Transaction, TransactionType } from "@/types";
 import { formatRupiah, formatDateID } from "@/lib/utils";
@@ -10,12 +10,52 @@ import {
   updateTransaction,
   deleteTransaction,
 } from "@/app/(dashboard)/transactions/actions";
-import { addTransactionWithAI } from "@/app/(dashboard)/transactions/ai-actions";
+import {
+  addTransactionWithAI,
+  scanReceiptAndAddTransaction,
+} from "@/app/(dashboard)/transactions/ai-actions";
 
 interface TransactionManagerProps {
   initialTransactions: Transaction[];
   accounts: Account[];
   categories: Category[];
+}
+
+// Helper kompresi gambar di sisi client agar tidak melebihi batas 1MB Server Action
+async function compressImageToBase64(
+  file: File
+): Promise<{ base64: string; mimeType: string }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const img = new Image();
+      img.onload = () => {
+        const MAX_WIDTH = 1024;
+        let width = img.width;
+        let height = img.height;
+
+        if (width > MAX_WIDTH) {
+          height = Math.round((height * MAX_WIDTH) / width);
+          width = MAX_WIDTH;
+        }
+
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return reject(new Error("Gagal memproses kanvas gambar."));
+
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.75);
+        const base64 = dataUrl.split(",")[1];
+        resolve({ base64, mimeType: "image/jpeg" });
+      };
+      img.onerror = () => reject(new Error("File bukan gambar yang valid."));
+      img.src = event.target?.result as string;
+    };
+    reader.onerror = () => reject(new Error("Gagal membaca file gambar."));
+    reader.readAsDataURL(file);
+  });
 }
 
 export default function TransactionManager({
@@ -40,10 +80,13 @@ export default function TransactionManager({
 
   const [aiInput, setAiInput] = useState("");
   const [isAiProcessing, setIsAiProcessing] = useState(false);
+  const [isScanningReceipt, setIsScanningReceipt] = useState(false);
   const [aiFeedback, setAiFeedback] = useState<{
     type: "success" | "error";
     text: string;
   } | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
@@ -89,6 +132,20 @@ export default function TransactionManager({
     endDate,
   ]);
 
+  function getMappedContext() {
+    const mappedAccounts = accounts.map((a: any) => ({
+      id: a.id,
+      name: a.name,
+      initial_balance: Number(a.initial_balance) || 0,
+    }));
+    const mappedCategories = categories.map((c) => ({
+      id: c.id,
+      name: c.name,
+      type: c.type,
+    }));
+    return { mappedAccounts, mappedCategories };
+  }
+
   async function handleAiSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!aiInput.trim()) return;
@@ -96,21 +153,13 @@ export default function TransactionManager({
     setIsAiProcessing(true);
     setAiFeedback(null);
 
-    // FIX: Menggunakan (a: any) agar TypeScript tidak protes soal initial_balance
-    const mappedAccounts = accounts.map((a: any) => ({
-      id: a.id,
-      name: a.name,
-      initial_balance: Number(a.initial_balance) || 0,
-    }));
+    const { mappedAccounts, mappedCategories } = getMappedContext();
+    const res = await addTransactionWithAI(
+      aiInput,
+      mappedAccounts,
+      mappedCategories
+    );
 
-    const mappedCategories = categories.map((c) => ({
-      id: c.id,
-      name: c.name,
-      type: c.type,
-    }));
-
-    const res = await addTransactionWithAI(aiInput, mappedAccounts, mappedCategories);
-    
     if (res?.error) {
       setAiFeedback({ type: "error", text: res.error });
     } else if (res?.success) {
@@ -118,10 +167,49 @@ export default function TransactionManager({
       setAiInput("");
 
       if (res.isQuery === false) {
-        setTimeout(() => setAiFeedback(null), 6000);
+        setTimeout(() => setAiFeedback(null), 7000);
       }
     }
     setIsAiProcessing(false);
+  }
+
+  async function handleReceiptUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    // Reset input supaya file yang sama bisa dipilih ulang jika perlu
+    e.target.value = "";
+
+    setIsScanningReceipt(true);
+    setAiFeedback(null);
+
+    try {
+      const { base64, mimeType } = await compressImageToBase64(file);
+      const { mappedAccounts, mappedCategories } = getMappedContext();
+
+      const res = await scanReceiptAndAddTransaction(
+        base64,
+        mimeType,
+        mappedAccounts,
+        mappedCategories
+      );
+
+      if (res?.error) {
+        setAiFeedback({ type: "error", text: res.error });
+      } else if (res?.success) {
+        setAiFeedback({
+          type: "success",
+          text: res.message || "Struk berhasil dicatat!",
+        });
+        setTimeout(() => setAiFeedback(null), 8000);
+      }
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : "Gagal memproses foto struk.";
+      setAiFeedback({ type: "error", text: msg });
+    } finally {
+      setIsScanningReceipt(false);
+    }
   }
 
   function openAddModal() {
@@ -166,6 +254,8 @@ export default function TransactionManager({
     }
   }
 
+  const isBusy = isAiProcessing || isScanningReceipt;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#DCE1DC] pb-4">
@@ -204,18 +294,19 @@ export default function TransactionManager({
         </div>
       )}
 
+      {/* FOCAL POINT: Input Cepat & Scan Foto Struk */}
       <section
-        aria-label="Input Cepat Bahasa Alami"
+        aria-label="Input Cepat Bahasa Alami dan Scan Struk"
         className="bg-[#123C32] text-white rounded-xl p-5 border border-[#123C32]"
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
           <div>
             <h2 className="font-bold text-base text-white">
-              Input Cepat & Tanya Buku Kas
+              Input Cepat & Scan Struk AI
             </h2>
             <p className="text-xs text-[#E3EDE9]">
-              Ketik transaksi langsung (contoh: &quot;Beli makan siang 22rb pakai
-              BCA&quot;) atau tanyakan rekap pengeluaranmu.
+              Ketik transaksi (&quot;Makan siang 22rb pakai BCA&quot;) atau upload
+              foto struk/bukti transfer untuk langsung tercatat otomatis.
             </p>
           </div>
           <span className="self-start sm:self-auto px-2.5 py-1 rounded-md bg-[#B8D978] text-[#123C32] text-[11px] font-bold">
@@ -235,26 +326,55 @@ export default function TransactionManager({
             type="text"
             value={aiInput}
             onChange={(e) => setAiInput(e.target.value)}
-            disabled={isAiProcessing || accounts.length === 0}
+            disabled={isBusy || accounts.length === 0}
             placeholder="Ketik mutasi atau pertanyaan kas di sini..."
             className="flex-1 min-h-[44px] px-4 py-2.5 text-sm rounded-lg bg-white text-[#252B28] placeholder:text-[#4A5450] border border-transparent focus:outline-none"
           />
-          <button
-            type="submit"
-            disabled={
-              isAiProcessing || !aiInput.trim() || accounts.length === 0
-            }
-            className="min-h-[44px] px-5 py-2.5 bg-[#B8D978] hover:bg-[#a8cc64] disabled:opacity-50 text-[#123C32] text-sm font-bold rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
-          >
-            {isAiProcessing ? (
-              <>
-                <span className="w-4 h-4 border-2 border-[#123C32] border-t-transparent rounded-full animate-spin" />
-                <span>Memproses...</span>
-              </>
-            ) : (
-              <span>Proses Perintah</span>
-            )}
-          </button>
+
+          {/* Input File Tersembunyi untuk Upload / Kamera Struk */}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            onChange={handleReceiptUpload}
+            className="hidden"
+          />
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isBusy || accounts.length === 0}
+              className="flex-1 sm:flex-none min-h-[44px] px-4 py-2.5 bg-white/10 hover:bg-white/20 disabled:opacity-50 text-white border border-white/25 text-sm font-semibold rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+            >
+              {isScanningReceipt ? (
+                <>
+                  <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                  <span>Membaca Struk...</span>
+                </>
+              ) : (
+                <>
+                  <Camera size={16} className="text-[#B8D978]" />
+                  <span>Scan Struk</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="submit"
+              disabled={isBusy || !aiInput.trim() || accounts.length === 0}
+              className="flex-1 sm:flex-none min-h-[44px] px-5 py-2.5 bg-[#B8D978] hover:bg-[#a8cc64] disabled:opacity-50 text-[#123C32] text-sm font-bold rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+            >
+              {isAiProcessing ? (
+                <>
+                  <span className="w-4 h-4 border-2 border-[#123C32] border-t-transparent rounded-full animate-spin" />
+                  <span>Memproses...</span>
+                </>
+              ) : (
+                <span>Proses</span>
+              )}
+            </button>
+          </div>
         </form>
 
         {aiFeedback && (
