@@ -333,3 +333,22 @@ export default async function DashboardPage() {
                       </p>
                     </div>
                     <span
+                      className={`text-sm font-bold font-num shrink-0 ${
+                        tx.type === "income"
+                          ? "text-[#123C32]"
+                          : "text-[#991B1B]"
+                      }`}
+                    >
+                      {tx.type === "income" ? "+" : "-"}
+                      {formatRupiah(Number(tx.amount))}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
