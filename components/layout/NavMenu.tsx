@@ -3,27 +3,27 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  LayoutGrid,
+  LayoutDashboard,
   ArrowLeftRight,
   Wallet,
   Tags,
   BarChart3,
 } from "lucide-react";
 
-const NAV_ITEMS = [
-  { href: "/dashboard", label: "Dashboard", icon: LayoutGrid },
-  { href: "/transactions", label: "Transaksi", icon: ArrowLeftRight },
-  { href: "/accounts", label: "Akun Kas", icon: Wallet },
-  { href: "/categories", label: "Kategori", icon: Tags },
-  { href: "/reports", label: "Laporan", icon: BarChart3 },
+const navItems = [
+  { name: "Dashboard", shortName: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
+  { name: "Transaksi", shortName: "Transaksi", href: "/transactions", icon: ArrowLeftRight },
+  { name: "Akun Kas", shortName: "Akun Kas", href: "/accounts", icon: Wallet },
+  { name: "Kategori", shortName: "Kategori", href: "/categories", icon: Tags },
+  { name: "Laporan", shortName: "Laporan", href: "/reports", icon: BarChart3 },
 ];
 
 export function DesktopNavLinks() {
   const pathname = usePathname();
 
   return (
-    <nav aria-label="Menu Utama Desktop" className="flex-1 px-3 py-4 space-y-1">
-      {NAV_ITEMS.map((item) => {
+    <nav aria-label="Menu Utama" className="flex-1 p-3 space-y-1 overflow-y-auto">
+      {navItems.map((item) => {
         const Icon = item.icon;
         const isActive =
           pathname === item.href || pathname.startsWith(`${item.href}/`);
@@ -32,21 +32,21 @@ export function DesktopNavLinks() {
           <Link
             key={item.href}
             href={item.href}
-            className={`flex items-center gap-3 px-3.5 min-h-[44px] rounded-lg text-sm font-medium transition-colors ${
+            aria-current={isActive ? "page" : undefined}
+            className={`flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px] rounded-xl text-sm font-semibold transition-colors ${
               isActive
-                ? "bg-[#123C32] text-white font-semibold"
-                : "text-[#252B28] hover:bg-[#EEF1EC]"
+                ? "bg-[#123C32] text-white"
+                : "text-[#4A5450] hover:bg-[#EEF1EC] hover:text-[#252B28]"
             }`}
           >
-            <Icon
-              size={18}
-              className={isActive ? "text-[#B8D978]" : "text-[#4A5450]"}
-            />
-            <span>{item.label}</span>
+            <span className="flex items-center gap-3 min-w-0">
+              <Icon size={18} className="shrink-0" />
+              <span className="truncate">{item.name}</span>
+            </span>
             {isActive && (
               <span
                 aria-hidden="true"
-                className="ml-auto w-2 h-2 rounded-sm bg-[#B8D978]"
+                className="w-2 h-2 rounded-full bg-[#B8D978] shrink-0"
               />
             )}
           </Link>
@@ -61,11 +61,11 @@ export function MobileBottomNav() {
 
   return (
     <nav
-      aria-label="Menu Utama Mobile"
-      className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-[#DCE1DC] px-1 py-1"
+      aria-label="Navigasi Mobile"
+      className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-[#DCE1DC] pb-[env(safe-area-inset-bottom)] shadow-[0_-2px_10px_rgba(0,0,0,0.05)]"
     >
-      <div className="grid grid-cols-5 gap-0.5 max-w-md mx-auto">
-        {NAV_ITEMS.map((item) => {
+      <div className="grid grid-cols-5 h-16">
+        {navItems.map((item) => {
           const Icon = item.icon;
           const isActive =
             pathname === item.href || pathname.startsWith(`${item.href}/`);
@@ -74,18 +74,28 @@ export function MobileBottomNav() {
             <Link
               key={item.href}
               href={item.href}
-              className={`flex flex-col items-center justify-center min-h-[52px] px-1 rounded-lg transition-colors ${
+              aria-current={isActive ? "page" : undefined}
+              className={`relative flex flex-col items-center justify-center gap-1 px-1 transition-colors ${
                 isActive
-                  ? "bg-[#123C32] text-white font-semibold"
-                  : "text-[#4A5450] hover:bg-[#EEF1EC] hover:text-[#252B28]"
+                  ? "text-[#123C32]"
+                  : "text-[#4A5450] hover:text-[#252B28]"
               }`}
             >
-              <Icon
-                size={18}
-                className={isActive ? "text-[#B8D978]" : "text-[#4A5450]"}
-              />
-              <span className="text-[11px] leading-tight mt-1 truncate max-w-full">
-                {item.label}
+              {isActive && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-0 inset-x-3 h-0.5 rounded-full bg-[#123C32]"
+                />
+              )}
+              <span
+                className={`p-1.5 rounded-lg transition-colors ${
+                  isActive ? "bg-[#E3EDE9]" : ""
+                }`}
+              >
+                <Icon size={18} />
+              </span>
+              <span className="text-[10px] font-semibold leading-none truncate max-w-full">
+                {item.shortName}
               </span>
             </Link>
           );

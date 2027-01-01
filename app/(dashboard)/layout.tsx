@@ -29,7 +29,7 @@ export default async function DashboardLayout({
   }
 
   return (
-    <div className="min-h-screen bg-[#F7F8F5] text-[#252B28] flex flex-col md:flex-row">
+    <div className="min-h-dvh bg-[#F7F8F5] text-[#252B28] flex flex-col md:flex-row">
       {/* Sidebar Desktop */}
       <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-white border-r border-[#DCE1DC] z-30">
         <div className="h-16 px-5 flex items-center justify-between border-b border-[#DCE1DC]">
@@ -78,8 +78,8 @@ export default async function DashboardLayout({
         </div>
       </aside>
 
-      {/* Header Mobile (360px+) */}
-      <header className="md:hidden sticky top-0 z-30 bg-white border-b border-[#DCE1DC] px-4 h-14 flex items-center justify-between">
+      {/* Header Mobile Tetap di Atas */}
+      <header className="md:hidden fixed top-0 inset-x-0 z-40 bg-white border-b border-[#DCE1DC] px-4 h-14 flex items-center justify-between">
         <div className="flex items-center gap-2 min-w-0">
           <span className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-[#123C32] text-[#B8D978] font-bold text-xs shrink-0">
             SF
@@ -110,7 +110,7 @@ export default async function DashboardLayout({
       </header>
 
       {/* Area Konten Utama */}
-      <main className="flex-1 md:pl-64 pb-24 md:pb-10 min-w-0">
+      <main className="flex-1 pt-14 md:pt-0 md:pl-64 pb-24 md:pb-10 min-w-0">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
           {children}
         </div>
