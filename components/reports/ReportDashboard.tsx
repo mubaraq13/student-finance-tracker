@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   ResponsiveContainer,
   BarChart,
@@ -20,43 +21,54 @@ import {
   TrendingUp,
   TrendingDown,
   Wallet,
-  PiggyBank,
-  RefreshCw,
-  CheckCircle2,
+  Landmark,
   CalendarDays,
+  Download,
 } from "lucide-react";
 import { formatRupiah } from "@/lib/utils";
-import { triggerMonthlyRecapNow } from "@/app/(dashboard)/reports/actions";
+import SavingsWithdrawCard, {
+  SavingsSummaryData,
+  SavingsWithdrawalItem,
+} from "@/components/shared/SavingsWithdrawCard";
 
 export interface ReportTransaction {
   id: string;
   amount: number;
-  type: "income" | "expense";
+  type: "income" | "expense" | "transfer";
   transaction_date: string;
   category_name: string;
+  account_name?: string;
+  to_account_name?: string;
+  description?: string;
 }
 
-export interface MonthlyRecapItem {
-  id: string;
-  year: number;
+export interface MonthlyIsolatedItem {
   month: number;
-  period_label: string;
-  total_income: number;
-  total_expense: number;
-  net_cashflow: number;
-  swept_amount: number;
-  account_snapshots: Array<{ account_name: string; swept_amount: number }>;
-  created_at: string;
+  modal_awal: number;
+  pemasukan: number;
+  tarik_sisa: number;
+  pengeluaran: number;
+  sisa_bulan: number;
+}
+
+export interface AccountOption {
+  id: string;
+  name: string;
+  current_balance: number;
 }
 
 interface ReportDashboardProps {
   transactions?: ReportTransaction[];
-  recaps?: MonthlyRecapItem[];
-  totalRecappedRemaining?: number;
-  activeRemainingBalance?: number;
-  activeAccountLabel?: string;
-  currentYear?: number;
+  monthlyRecaps?: MonthlyIsolatedItem[];
+  accounts?: AccountOption[];
+  availableYears?: number[];
+  selectedYear?: number;
+  selectedAccountId?: string;
+  activeBalance?: number;
   currentMonth?: number;
+  currentPeriodLabel?: string;
+  savings?: SavingsSummaryData;
+  recentWithdrawals?: SavingsWithdrawalItem[];
 }
 
 type TrendView = "monthly" | "weekly";
@@ -66,8 +78,8 @@ interface TrendChartPoint {
   rentang: string;
   pemasukan: number;
   pengeluaran: number;
-  trenPeriode: number;
-  trenAkumulasi: number;
+  sisaPeriode: number;
+  akumulasiSisa: number;
 }
 
 interface WeekRange {
@@ -76,22 +88,15 @@ interface WeekRange {
   end: number;
 }
 
-interface DailyExpensePoint {
-  shortName: string;
-  fullName: string;
+interface DateExpensePoint {
+  day: number;
+  label: string;
+  fullDate: string;
   pengeluaran: number;
   txCount: number;
-  tanggal: string;
+  topTxName: string;
+  topTxAmount: number;
   isPeak: boolean;
-}
-
-interface WeeklyRecapRow {
-  num: number;
-  rentang: string;
-  pemasukan: number;
-  pengeluaran: number;
-  peakLabel: string;
-  peakAmount: number;
 }
 
 const MONTH_NAMES = [
@@ -124,17 +129,6 @@ const MONTH_FULL_NAMES = [
   "Desember",
 ];
 
-const DAY_SHORT_NAMES = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
-const DAY_FULL_NAMES = [
-  "Senin",
-  "Selasa",
-  "Rabu",
-  "Kamis",
-  "Jumat",
-  "Sabtu",
-  "Minggu",
-];
-
 const PIE_COLORS = [
   "#123C32",
   "#2F6F5E",
@@ -160,14 +154,12 @@ function formatTooltipRange(label: unknown, payload: unknown): string {
   return range || String(label ?? "");
 }
 
-function formatDailyTooltipLabel(label: unknown, payload: unknown): string {
+function formatDateTooltipLabel(label: unknown, payload: unknown): string {
   const first = Array.isArray(payload) ? payload[0] : undefined;
-  const item = (first as { payload?: DailyExpensePoint } | undefined)?.payload;
+  const item = (first as { payload?: DateExpensePoint } | undefined)?.payload;
   if (!item) return String(label ?? "");
-  const base = item.tanggal
-    ? `${item.fullName}, ${item.tanggal}`
-    : item.fullName;
-  return item.txCount > 0 ? `${base} (${item.txCount} transaksi)` : base;
+  if (item.txCount <= 0) return item.fullDate;
+  return `${item.fullDate} (${item.txCount} transaksi)`;
 }
 
 function parseDateParts(
@@ -182,92 +174,111 @@ function parseDateParts(
   return { year, month, day };
 }
 
-function getDayIndexMonFirst(year: number, month: number, day: number): number {
-  const utcDay = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
-  return (utcDay + 6) % 7;
+function slugifyFilenamePart(text: string): string {
+  return (
+    text
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "semua-akun"
+  );
 }
 
-function getDefaultMonthWib(): number {
-  return Number(
-    new Date()
-      .toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" })
-      .slice(5, 7)
-  );
+function escapeCsvCell(value: string | number | null | undefined): string {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value) : "0";
+  }
+  const raw = String(value ?? "");
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (/[",\n\r]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+function downloadCsvFile(
+  filename: string,
+  headers: string[],
+  rows: Array<Array<string | number>>
+) {
+  const csvLines = [
+    headers.map(escapeCsvCell).join(","),
+    ...rows.map((row) => row.map(escapeCsvCell).join(",")),
+  ];
+  const blob = new Blob(["\uFEFF" + csvLines.join("\r\n")], {
+    type: "text/csv;charset=utf-8;",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 }
 
 export default function ReportDashboard({
   transactions = [],
-  recaps = [],
-  totalRecappedRemaining = 0,
-  activeRemainingBalance = 0,
-  activeAccountLabel = "Akun Utama",
-  currentYear = 2026,
-  currentMonth,
+  monthlyRecaps = [],
+  accounts = [],
+  availableYears = [2027],
+  selectedYear = 2027,
+  selectedAccountId = "all",
+  activeBalance = 0,
+  currentMonth = 1,
+  currentPeriodLabel = "Bulan Ini",
+  savings = {
+    previous_months_surplus: 0,
+    withdrawn_this_month: 0,
+    available_savings: 0,
+  },
+  recentWithdrawals = [],
 }: ReportDashboardProps) {
+  const router = useRouter();
   const safeTransactions = Array.isArray(transactions) ? transactions : [];
-  const safeRecaps = Array.isArray(recaps) ? recaps : [];
-
-  const availableYears = useMemo(() => {
-    const yearSet = new Set<number>([currentYear]);
-    safeTransactions.forEach((tx) => {
-      const parts = parseDateParts(tx.transaction_date);
-      if (parts) yearSet.add(parts.year);
-    });
-    safeRecaps.forEach((r) => {
-      if (r.year) yearSet.add(r.year);
-    });
-    return Array.from(yearSet).sort((a, b) => b - a);
-  }, [safeTransactions, safeRecaps, currentYear]);
+  const safeMonthlyRecaps = Array.isArray(monthlyRecaps) ? monthlyRecaps : [];
 
   const [trendView, setTrendView] = useState<TrendView>("monthly");
-  const [selectedYear, setSelectedYear] = useState<number>(currentYear);
-  const [selectedMonth, setSelectedMonth] = useState<number>(
-    () => currentMonth ?? getDefaultMonthWib()
-  );
+  const [selectedMonth, setSelectedMonth] = useState<number>(currentMonth);
   const [selectedWeek, setSelectedWeek] = useState<number | "all">("all");
-  const [isSyncing, setIsSyncing] = useState(false);
-  const [feedback, setFeedback] = useState<{
-    type: "success" | "error";
-    text: string;
-  } | null>(null);
 
-  const yearTransactions = useMemo(() => {
-    return safeTransactions.filter((tx) => {
-      const parts = parseDateParts(tx.transaction_date);
-      const isSameYear = parts?.year === selectedYear;
-      const isSweep = (tx.category_name || "").toLowerCase().includes("sweep");
-      return isSameYear && !isSweep;
-    });
-  }, [safeTransactions, selectedYear]);
+  const activeAccountLabel =
+    selectedAccountId === "all"
+      ? "Semua Akun"
+      : accounts.find((a) => a.id === selectedAccountId)?.name || "Semua Akun";
+
+  function updateFilters(nextYear: number, nextAccountId: string) {
+    const query = new URLSearchParams();
+    query.set("year", String(nextYear));
+    if (nextAccountId !== "all") {
+      query.set("account", nextAccountId);
+    }
+    router.push(`/reports?${query.toString()}`, { scroll: false });
+  }
 
   const activeTransactions = useMemo(() => {
-    if (trendView === "monthly") return yearTransactions;
-    return yearTransactions.filter(
+    if (trendView === "monthly") return safeTransactions;
+    return safeTransactions.filter(
       (tx) => parseDateParts(tx.transaction_date)?.month === selectedMonth
     );
-  }, [yearTransactions, trendView, selectedMonth]);
+  }, [safeTransactions, trendView, selectedMonth]);
 
-  const yearRecaps = useMemo(() => {
-    return safeRecaps
-      .filter((r) => r.year === selectedYear)
-      .sort((a, b) => a.month - b.month);
-  }, [safeRecaps, selectedYear]);
+  const daysInSelectedMonth = useMemo(() => {
+    return new Date(Date.UTC(selectedYear, selectedMonth, 0)).getUTCDate();
+  }, [selectedYear, selectedMonth]);
 
   const weekRanges: WeekRange[] = useMemo(() => {
-    const daysInMonth = new Date(
-      Date.UTC(selectedYear, selectedMonth, 0)
-    ).getUTCDate();
     const ranges: WeekRange[] = [
       { num: 1, start: 1, end: 7 },
       { num: 2, start: 8, end: 14 },
       { num: 3, start: 15, end: 21 },
-      { num: 4, start: 22, end: Math.min(28, daysInMonth) },
+      { num: 4, start: 22, end: Math.min(28, daysInSelectedMonth) },
     ];
-    if (daysInMonth > 28) {
-      ranges.push({ num: 5, start: 29, end: daysInMonth });
+    if (daysInSelectedMonth > 28) {
+      ranges.push({ num: 5, start: 29, end: daysInSelectedMonth });
     }
     return ranges;
-  }, [selectedYear, selectedMonth]);
+  }, [daysInSelectedMonth]);
 
   const effectiveWeek: number | "all" =
     selectedWeek !== "all" && weekRanges.some((w) => w.num === selectedWeek)
@@ -280,59 +291,61 @@ export default function ReportDashboard({
       : `${MONTH_FULL_NAMES[selectedMonth - 1]} ${selectedYear}`;
 
   const summary = useMemo(() => {
+    if (trendView === "monthly" && safeMonthlyRecaps.length > 0) {
+      const totalIncome = safeMonthlyRecaps.reduce(
+        (sum, r) => sum + r.pemasukan,
+        0
+      );
+      const totalExpense = safeMonthlyRecaps.reduce(
+        (sum, r) => sum + r.pengeluaran,
+        0
+      );
+      const net = totalIncome - totalExpense;
+      const savingRate =
+        totalIncome > 0 ? Math.round((net / totalIncome) * 100) : 0;
+      return { totalIncome, totalExpense, net, savingRate };
+    }
+
     let totalIncome = 0;
     let totalExpense = 0;
-
     for (const tx of activeTransactions) {
       const amt = Number(tx.amount) || 0;
       if (tx.type === "income") totalIncome += amt;
-      else totalExpense += amt;
+      else if (tx.type === "expense") totalExpense += amt;
     }
-
     const net = totalIncome - totalExpense;
     const savingRate =
       totalIncome > 0 ? Math.round((net / totalIncome) * 100) : 0;
-
     return { totalIncome, totalExpense, net, savingRate };
-  }, [activeTransactions]);
+  }, [trendView, safeMonthlyRecaps, activeTransactions]);
 
   const chartData: TrendChartPoint[] = useMemo(() => {
     if (trendView === "monthly") {
-      const recapByMonth = new Map<number, MonthlyRecapItem>();
-      yearRecaps.forEach((r) => recapByMonth.set(r.month, r));
+      const byMonth = new Map<number, MonthlyIsolatedItem>();
+      safeMonthlyRecaps.forEach((r) => byMonth.set(r.month, r));
 
-      let runningSaved = 0;
-
+      let runningYearSurplus = 0;
       return MONTH_NAMES.map((label, idx) => {
         const monthNum = idx + 1;
-        let pemasukan = 0;
-        let pengeluaran = 0;
-
-        for (const tx of yearTransactions) {
-          const m = parseDateParts(tx.transaction_date)?.month;
-          if (m === monthNum) {
-            if (tx.type === "income") pemasukan += Number(tx.amount) || 0;
-            else pengeluaran += Number(tx.amount) || 0;
-          }
-        }
-
-        const recap = recapByMonth.get(monthNum);
-        const sisaDisapu = recap ? Number(recap.swept_amount) || 0 : 0;
-        runningSaved += sisaDisapu;
+        const row = byMonth.get(monthNum);
+        const pemasukan = row?.pemasukan ?? 0;
+        const pengeluaran = row?.pengeluaran ?? 0;
+        const sisaBulan = row?.sisa_bulan ?? 0;
+        runningYearSurplus += pemasukan - pengeluaran;
 
         return {
           label,
           rentang: `${MONTH_FULL_NAMES[idx]} ${selectedYear}`,
           pemasukan,
           pengeluaran,
-          trenPeriode: sisaDisapu,
-          trenAkumulasi: runningSaved,
+          sisaPeriode: sisaBulan,
+          akumulasiSisa: runningYearSurplus,
         };
       });
     }
 
     const shortMonth = MONTH_NAMES[selectedMonth - 1];
-    let runningNet = 0;
+    let runningMonthSurplus = 0;
 
     return weekRanges.map((wk) => {
       let pemasukan = 0;
@@ -342,49 +355,45 @@ export default function ReportDashboard({
         const day = parseDateParts(tx.transaction_date)?.day;
         if (day && day >= wk.start && day <= wk.end) {
           if (tx.type === "income") pemasukan += Number(tx.amount) || 0;
-          else pengeluaran += Number(tx.amount) || 0;
+          else if (tx.type === "expense") pengeluaran += Number(tx.amount) || 0;
         }
       }
 
       const weeklyNet = pemasukan - pengeluaran;
-      runningNet += weeklyNet;
+      runningMonthSurplus += weeklyNet;
 
       return {
         label: `Mgg ${wk.num}`,
         rentang: `Minggu ${wk.num} (${wk.start}–${wk.end} ${shortMonth} ${selectedYear})`,
         pemasukan,
         pengeluaran,
-        trenPeriode: weeklyNet,
-        trenAkumulasi: runningNet,
+        sisaPeriode: weeklyNet,
+        akumulasiSisa: runningMonthSurplus,
       };
     });
   }, [
     trendView,
-    yearTransactions,
+    safeMonthlyRecaps,
     activeTransactions,
-    yearRecaps,
     weekRanges,
     selectedYear,
     selectedMonth,
   ]);
 
-  const dailyExpenseSummary = useMemo(() => {
+  const dateExpenseSummary = useMemo(() => {
     const shortMonth = MONTH_NAMES[selectedMonth - 1];
+    const fullMonth = MONTH_FULL_NAMES[selectedMonth - 1];
     const activeRange =
       effectiveWeek === "all"
         ? null
         : weekRanges.find((w) => w.num === effectiveWeek) || null;
 
-    const totals = Array(7).fill(0) as number[];
-    const counts = Array(7).fill(0) as number[];
-    const tanggalMap = Array(7).fill("") as string[];
+    const startDay = activeRange ? activeRange.start : 1;
+    const endDay = activeRange ? activeRange.end : daysInSelectedMonth;
 
-    if (activeRange) {
-      for (let d = activeRange.start; d <= activeRange.end; d++) {
-        const idx = getDayIndexMonFirst(selectedYear, selectedMonth, d);
-        tanggalMap[idx] = `${d} ${shortMonth} ${selectedYear}`;
-      }
-    }
+    const totals = new Map<number, number>();
+    const counts = new Map<number, number>();
+    const topTxMap = new Map<number, { name: string; amount: number }>();
 
     let totalScopedExpense = 0;
 
@@ -392,32 +401,45 @@ export default function ReportDashboard({
       if (tx.type !== "expense") continue;
       const parts = parseDateParts(tx.transaction_date);
       if (!parts) continue;
-      if (
-        activeRange &&
-        (parts.day < activeRange.start || parts.day > activeRange.end)
-      ) {
-        continue;
-      }
+      if (parts.day < startDay || parts.day > endDay) continue;
 
-      const dayIdx = getDayIndexMonFirst(parts.year, parts.month, parts.day);
       const amt = Number(tx.amount) || 0;
-      totals[dayIdx] += amt;
-      counts[dayIdx] += 1;
+      totals.set(parts.day, (totals.get(parts.day) || 0) + amt);
+      counts.set(parts.day, (counts.get(parts.day) || 0) + 1);
       totalScopedExpense += amt;
+
+      const prevTop = topTxMap.get(parts.day);
+      if (!prevTop || amt > prevTop.amount) {
+        topTxMap.set(parts.day, {
+          name: tx.description?.trim() || tx.category_name || "Pengeluaran",
+          amount: amt,
+        });
+      }
     }
 
-    const maxAmount = Math.max(...totals);
+    let maxAmount = 0;
+    for (let d = startDay; d <= endDay; d++) {
+      const val = totals.get(d) || 0;
+      if (val > maxAmount) maxAmount = val;
+    }
 
-    const days: DailyExpensePoint[] = DAY_FULL_NAMES.map((fullName, idx) => ({
-      shortName: DAY_SHORT_NAMES[idx],
-      fullName,
-      pengeluaran: totals[idx],
-      txCount: counts[idx],
-      tanggal: tanggalMap[idx],
-      isPeak: maxAmount > 0 && totals[idx] === maxAmount,
-    }));
+    const dates: DateExpensePoint[] = [];
+    for (let d = startDay; d <= endDay; d++) {
+      const val = totals.get(d) || 0;
+      const topTx = topTxMap.get(d);
+      dates.push({
+        day: d,
+        label: activeRange ? `${d} ${shortMonth}` : String(d),
+        fullDate: `${d} ${fullMonth} ${selectedYear}`,
+        pengeluaran: val,
+        txCount: counts.get(d) || 0,
+        topTxName: topTx?.name || "",
+        topTxAmount: topTx?.amount || 0,
+        isPeak: maxAmount > 0 && val === maxAmount,
+      });
+    }
 
-    const peakDays = maxAmount > 0 ? days.filter((d) => d.isPeak) : [];
+    const peakDates = maxAmount > 0 ? dates.filter((d) => d.isPeak) : [];
     const peakPercent =
       totalScopedExpense > 0 && maxAmount > 0
         ? Math.round((maxAmount / totalScopedExpense) * 100)
@@ -425,12 +447,12 @@ export default function ReportDashboard({
 
     const scopeLabel = activeRange
       ? `Minggu ${activeRange.num} (${activeRange.start}–${activeRange.end} ${shortMonth} ${selectedYear})`
-      : `Semua Minggu (${MONTH_FULL_NAMES[selectedMonth - 1]} ${selectedYear})`;
+      : `Semua Tanggal (${fullMonth} ${selectedYear})`;
 
     return {
-      days,
+      dates,
       maxAmount,
-      peakDays,
+      peakDates,
       peakPercent,
       totalScopedExpense,
       scopeLabel,
@@ -439,71 +461,10 @@ export default function ReportDashboard({
     activeTransactions,
     weekRanges,
     effectiveWeek,
+    daysInSelectedMonth,
     selectedYear,
     selectedMonth,
   ]);
-
-  const weeklyRecapRows: WeeklyRecapRow[] = useMemo(() => {
-    const shortMonth = MONTH_NAMES[selectedMonth - 1];
-
-    return weekRanges.map((wk) => {
-      let pemasukan = 0;
-      let pengeluaran = 0;
-      const expenseByDay = new Map<number, number>();
-
-      for (const tx of activeTransactions) {
-        const parts = parseDateParts(tx.transaction_date);
-        if (!parts || parts.day < wk.start || parts.day > wk.end) continue;
-
-        const amt = Number(tx.amount) || 0;
-        if (tx.type === "income") {
-          pemasukan += amt;
-        } else {
-          pengeluaran += amt;
-          expenseByDay.set(
-            parts.day,
-            (expenseByDay.get(parts.day) || 0) + amt
-          );
-        }
-      }
-
-      let peakAmount = 0;
-      let peakDates: number[] = [];
-
-      expenseByDay.forEach((val, dayNum) => {
-        if (val > peakAmount) {
-          peakAmount = val;
-          peakDates = [dayNum];
-        } else if (val === peakAmount && val > 0) {
-          peakDates.push(dayNum);
-        }
-      });
-
-      const peakLabel =
-        peakAmount > 0
-          ? peakDates
-              .sort((a, b) => a - b)
-              .map((d) => {
-                const dayIdx = getDayIndexMonFirst(
-                  selectedYear,
-                  selectedMonth,
-                  d
-                );
-                return `${DAY_FULL_NAMES[dayIdx]} (${d} ${shortMonth})`;
-              })
-              .join(" & ")
-          : "Belum ada pengeluaran";
-
-      return {
-        num: wk.num,
-        rentang: `${wk.start}–${wk.end} ${shortMonth}`,
-        pemasukan,
-        pengeluaran,
-        peakLabel,
-        peakAmount,
-      };
-    });
-  }, [activeTransactions, weekRanges, selectedYear, selectedMonth]);
 
   const categoryBreakdown = useMemo(() => {
     const map: Record<string, number> = {};
@@ -526,33 +487,87 @@ export default function ReportDashboard({
       .sort((a, b) => b.value - a.value);
   }, [activeTransactions]);
 
-  async function handleTriggerRecap(mode: "previous" | "current") {
-    if (
-      mode === "current" &&
-      !confirm(
-        "Tutup buku bulan berjalan sekarang? Saldo akun akan direset ke Rp0 dan sisa uangnya langsung dicatat ke Rekapan Bulanan."
-      )
-    ) {
-      return;
+  function handleDownloadTransactionsCsv() {
+    const accountSlug = slugifyFilenamePart(activeAccountLabel);
+    const periodSlug =
+      trendView === "monthly"
+        ? String(selectedYear)
+        : `${selectedYear}-${String(selectedMonth).padStart(2, "0")}`;
+
+    const headers = [
+      "Tanggal",
+      "Jenis",
+      "Akun Kas",
+      "Kategori",
+      "Keterangan",
+      "Nominal (Rp)",
+    ];
+
+    const rows = activeTransactions.map((tx) => {
+      const jenisLabel =
+        tx.type === "income"
+          ? "Pemasukan"
+          : tx.type === "transfer"
+          ? "Transfer"
+          : "Pengeluaran";
+      const akunLabel =
+        tx.type === "transfer"
+          ? `${tx.account_name || "-"} -> ${tx.to_account_name || "Akun Tujuan"}`
+          : tx.account_name || "-";
+
+      return [
+        tx.transaction_date,
+        jenisLabel,
+        akunLabel,
+        tx.category_name || "Lainnya",
+        tx.description || "-",
+        Number(tx.amount) || 0,
+      ];
+    });
+
+    downloadCsvFile(
+      `transaksi-${periodSlug}-${accountSlug}.csv`,
+      headers,
+      rows
+    );
+  }
+
+  function handleDownloadMonthlyRecapCsv() {
+    const accountSlug = slugifyFilenamePart(activeAccountLabel);
+    const headers = [
+      "Bulan",
+      "Saldo Awal Akun Baru (Rp)",
+      "Pemasukan (Rp)",
+      "Tarik Tabungan Sisa (Rp)",
+      "Pengeluaran (Rp)",
+      "Sisa Bulan Ini (Rp)",
+    ];
+
+    const rows: Array<Array<string | number>> = safeMonthlyRecaps.map((rec) => [
+      MONTH_FULL_NAMES[rec.month - 1] || `Bulan ${rec.month}`,
+      rec.modal_awal,
+      rec.pemasukan,
+      rec.tarik_sisa,
+      rec.pengeluaran,
+      rec.sisa_bulan,
+    ]);
+
+    if (safeMonthlyRecaps.length > 0) {
+      rows.push([
+        `Total Tahun ${selectedYear}`,
+        safeMonthlyRecaps.reduce((s, r) => s + r.modal_awal, 0),
+        safeMonthlyRecaps.reduce((s, r) => s + r.pemasukan, 0),
+        safeMonthlyRecaps.reduce((s, r) => s + r.tarik_sisa, 0),
+        safeMonthlyRecaps.reduce((s, r) => s + r.pengeluaran, 0),
+        safeMonthlyRecaps.reduce((s, r) => s + r.sisa_bulan, 0),
+      ]);
     }
 
-    setIsSyncing(true);
-    setFeedback(null);
-
-    try {
-      const res = await triggerMonthlyRecapNow(mode);
-      if (res?.error) {
-        setFeedback({ type: "error", text: res.error });
-      } else if (res?.message) {
-        setFeedback({ type: "success", text: res.message });
-      }
-    } catch (err: unknown) {
-      const msg =
-        err instanceof Error ? err.message : "Gagal menjalankan tutup buku.";
-      setFeedback({ type: "error", text: msg });
-    } finally {
-      setIsSyncing(false);
-    }
+    downloadCsvFile(
+      `rekap-bulanan-${selectedYear}-${accountSlug}.csv`,
+      headers,
+      rows
+    );
   }
 
   return (
@@ -560,7 +575,7 @@ export default function ReportDashboard({
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#DCE1DC] pb-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-[#4A5450]">
-            Analitik & Tutup Buku Bulanan
+            Analitik &amp; Rekap Saldo Terpisah per Bulan
           </p>
           <h1 className="text-2xl font-bold text-[#252B28] mt-0.5">
             Dashboard Laporan Keuangan
@@ -616,9 +631,25 @@ export default function ReportDashboard({
           )}
 
           <select
+            aria-label="Pilih Akun Laporan"
+            value={selectedAccountId}
+            onChange={(e) => updateFilters(selectedYear, e.target.value)}
+            className="min-h-[42px] px-3 py-2 text-sm font-semibold bg-white border border-[#DCE1DC] rounded-lg text-[#252B28]"
+          >
+            <option value="all">Semua Akun</option>
+            {accounts.map((acc) => (
+              <option key={acc.id} value={acc.id}>
+                {acc.name}
+              </option>
+            ))}
+          </select>
+
+          <select
             aria-label="Pilih Tahun Laporan"
             value={selectedYear}
-            onChange={(e) => setSelectedYear(Number(e.target.value))}
+            onChange={(e) =>
+              updateFilters(Number(e.target.value), selectedAccountId)
+            }
             className="min-h-[42px] px-3 py-2 text-sm font-semibold bg-white border border-[#DCE1DC] rounded-lg text-[#252B28]"
           >
             {availableYears.map((y) => (
@@ -630,39 +661,17 @@ export default function ReportDashboard({
 
           <button
             type="button"
-            disabled={isSyncing}
-            onClick={() => handleTriggerRecap("previous")}
-            className="min-h-[42px] px-3.5 py-2 text-xs font-semibold bg-[#EEF1EC] hover:bg-[#DCE1DC] text-[#123C32] rounded-lg inline-flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+            onClick={handleDownloadTransactionsCsv}
+            disabled={activeTransactions.length === 0}
+            className="min-h-[42px] px-3.5 py-2 text-xs font-semibold bg-[#123C32] hover:bg-[#0D2B24] disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg inline-flex items-center gap-2 transition-colors cursor-pointer"
           >
-            <RefreshCw size={14} className={isSyncing ? "animate-spin" : ""} />
-            <span>Cek Rekap Bulan Lalu</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={isSyncing}
-            onClick={() => handleTriggerRecap("current")}
-            className="min-h-[42px] px-3.5 py-2 text-xs font-semibold bg-[#123C32] hover:bg-[#0D2B24] text-white rounded-lg inline-flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <CheckCircle2 size={14} className="text-[#B8D978]" />
-            <span>Tutup Buku Bulan Ini</span>
+            <Download size={14} className="text-[#B8D978]" />
+            <span>CSV Transaksi</span>
           </button>
         </div>
       </div>
 
-      {feedback && (
-        <div
-          role="status"
-          className={`p-3.5 rounded-xl text-sm border font-medium ${
-            feedback.type === "error"
-              ? "bg-[#FCE8E8] text-[#991B1B] border-[#991B1B]/30"
-              : "bg-[#E3EDE9] text-[#123C32] border-[#123C32]/25"
-          }`}
-        >
-          {feedback.text}
-        </div>
-      )}
-
+      {/* 4 Kartu Ringkasan KPI */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white p-5 rounded-xl border border-[#DCE1DC]">
           <div className="flex items-center justify-between">
@@ -675,7 +684,7 @@ export default function ReportDashboard({
             +{formatRupiah(summary.totalIncome)}
           </p>
           <p className="text-[11px] text-[#4A5450] mt-1">
-            Di luar mutasi internal tutup buku
+            Cakupan: {activeAccountLabel}
           </p>
         </div>
 
@@ -717,22 +726,28 @@ export default function ReportDashboard({
         <div className="bg-[#123C32] text-white p-5 rounded-xl border border-[#123C32]">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-[#B8D978] uppercase">
-              Sisa Uang Rekapan
+              Saldo Bulan Ini ({activeAccountLabel})
             </span>
-            <PiggyBank size={18} className="text-[#B8D978]" />
+            <Landmark size={18} className="text-[#B8D978]" />
           </div>
           <p className="text-xl font-bold mt-2 font-num">
-            {formatRupiah(totalRecappedRemaining)}
+            {formatRupiah(activeBalance)}
           </p>
           <p className="text-[11px] text-[#E3EDE9] mt-1">
-            Sisa aktif {activeAccountLabel}:{" "}
-            <strong className="font-num text-white">
-              {formatRupiah(activeRemainingBalance)}
-            </strong>
+            Terpisah dari Tabungan Sisa bulan lalu
           </p>
         </div>
       </div>
 
+      {/* Panel Tabungan Sisa Bulan Lalu + Tombol Tarik */}
+      <SavingsWithdrawCard
+        savings={savings}
+        accounts={accounts.map((a) => ({ id: a.id, name: a.name }))}
+        recentWithdrawals={recentWithdrawals}
+        periodLabel={currentPeriodLabel}
+      />
+
+      {/* Grafik 1: Bar Chart Arus Kas */}
       <section className="bg-white p-5 rounded-xl border border-[#DCE1DC]">
         <div className="mb-4">
           <h2 className="text-base font-bold text-[#252B28]">
@@ -741,8 +756,8 @@ export default function ReportDashboard({
           </h2>
           <p className="text-xs text-[#4A5450]">
             {trendView === "monthly"
-              ? "Perbandingan total pemasukan dan pengeluaran riil setiap bulan."
-              : "Perbandingan total pemasukan dan pengeluaran riil per minggu pada bulan terpilih."}
+              ? `Perbandingan total pemasukan dan pengeluaran setiap bulan (${activeAccountLabel}).`
+              : `Perbandingan total pemasukan dan pengeluaran per minggu (${activeAccountLabel}).`}
           </p>
         </div>
 
@@ -786,16 +801,17 @@ export default function ReportDashboard({
         </div>
       </section>
 
+      {/* Analisis per Tanggal Khusus Mode Mingguan */}
       {trendView === "weekly" && (
         <section className="bg-white p-5 rounded-xl border border-[#DCE1DC] space-y-5">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-bold text-[#252B28] flex items-center gap-2">
                 <CalendarDays size={18} className="text-[#991B1B]" />
-                Pengeluaran per Hari & Hari Paling Banyak Keluar
+                Pengeluaran per Tanggal &amp; Tanggal Transaksi Terbesar
               </h2>
               <p className="text-xs text-[#4A5450] mt-0.5">
-                Cakupan: {dailyExpenseSummary.scopeLabel}
+                Cakupan: {dateExpenseSummary.scopeLabel} · {activeAccountLabel}
               </p>
             </div>
 
@@ -828,28 +844,37 @@ export default function ReportDashboard({
             </div>
           </div>
 
-          {dailyExpenseSummary.peakDays.length > 0 ? (
+          {dateExpenseSummary.peakDates.length > 0 ? (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-4 rounded-xl bg-[#FCE8E8] border border-[#991B1B]/20">
               <div>
                 <p className="text-[11px] font-bold uppercase tracking-wider text-[#991B1B]">
-                  {dailyExpenseSummary.peakDays.length > 1
-                    ? "Hari Paling Banyak Keluar (Seri)"
-                    : "Hari Paling Banyak Keluar"}
+                  {dateExpenseSummary.peakDates.length > 1
+                    ? "Tanggal Transaksi Terbesar (Seri)"
+                    : "Tanggal Transaksi Terbesar"}
                 </p>
                 <p className="text-lg font-bold text-[#252B28] mt-0.5">
-                  {dailyExpenseSummary.peakDays
-                    .map((d) =>
-                      d.tanggal ? `${d.fullName} (${d.tanggal})` : d.fullName
-                    )
+                  {dateExpenseSummary.peakDates
+                    .map((d) => d.fullDate)
                     .join(" & ")}
                 </p>
+                {dateExpenseSummary.peakDates.length === 1 &&
+                  dateExpenseSummary.peakDates[0].topTxName && (
+                    <p className="text-xs text-[#4A5450] mt-0.5">
+                      Item terbesar:{" "}
+                      <strong>
+                        {dateExpenseSummary.peakDates[0].topTxName}
+                      </strong>{" "}
+                      ({formatRupiah(dateExpenseSummary.peakDates[0].topTxAmount)}
+                      )
+                    </p>
+                  )}
               </div>
               <div className="sm:text-right">
                 <p className="text-lg font-bold font-num text-[#991B1B]">
-                  {formatRupiah(dailyExpenseSummary.maxAmount)}
+                  {formatRupiah(dateExpenseSummary.maxAmount)}
                 </p>
                 <p className="text-xs text-[#4A5450]">
-                  {dailyExpenseSummary.peakPercent}% dari total pengeluaran{" "}
+                  {dateExpenseSummary.peakPercent}% dari total pengeluaran{" "}
                   {effectiveWeek === "all"
                     ? "bulan ini"
                     : `Minggu ${effectiveWeek}`}
@@ -859,20 +884,21 @@ export default function ReportDashboard({
           ) : (
             <div className="p-4 rounded-xl bg-[#F7F8F5] border border-[#DCE1DC] text-sm text-[#4A5450]">
               Belum ada catatan pengeluaran pada{" "}
-              <strong>{dailyExpenseSummary.scopeLabel}</strong>.
+              <strong>{dateExpenseSummary.scopeLabel}</strong>.
             </div>
           )}
 
           <div className="h-[250px] w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
-                data={dailyExpenseSummary.days}
+                data={dateExpenseSummary.dates}
                 margin={{ top: 10, right: 12, left: 0, bottom: 0 }}
               >
                 <CartesianGrid strokeDasharray="3 3" stroke="#EEF1EC" />
                 <XAxis
-                  dataKey="shortName"
-                  tick={{ fontSize: 12, fill: "#4A5450" }}
+                  dataKey="label"
+                  tick={{ fontSize: 11, fill: "#4A5450" }}
+                  minTickGap={6}
                 />
                 <YAxis
                   tickFormatter={formatCompactAxis}
@@ -880,7 +906,7 @@ export default function ReportDashboard({
                   width={58}
                 />
                 <Tooltip
-                  labelFormatter={formatDailyTooltipLabel}
+                  labelFormatter={formatDateTooltipLabel}
                   formatter={(value) => formatRupiah(Number(value ?? 0))}
                   contentStyle={{
                     borderRadius: "10px",
@@ -891,11 +917,11 @@ export default function ReportDashboard({
                 <Bar
                   dataKey="pengeluaran"
                   name="Pengeluaran"
-                  radius={[6, 6, 0, 0]}
+                  radius={[5, 5, 0, 0]}
                 >
-                  {dailyExpenseSummary.days.map((entry) => (
+                  {dateExpenseSummary.dates.map((entry) => (
                     <Cell
-                      key={entry.shortName}
+                      key={entry.day}
                       fill={
                         entry.isPeak
                           ? "#991B1B"
@@ -909,90 +935,22 @@ export default function ReportDashboard({
               </BarChart>
             </ResponsiveContainer>
           </div>
-
-          <div className="border border-[#DCE1DC] rounded-xl overflow-hidden">
-            <div className="px-4 py-2.5 bg-[#EEF1EC] border-b border-[#DCE1DC] flex items-center justify-between">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-[#252B28]">
-                Ringkasan Hari Terboros per Minggu ({periodLabel})
-              </h3>
-              <span className="text-[11px] text-[#4A5450]">
-                Klik baris untuk melihat grafik harinya
-              </span>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-[#DCE1DC] text-[11px] font-bold uppercase text-[#4A5450] bg-[#F7F8F5]">
-                    <th className="py-2.5 px-4">Minggu</th>
-                    <th className="py-2.5 px-4 text-right">Pemasukan</th>
-                    <th className="py-2.5 px-4 text-right">Pengeluaran</th>
-                    <th className="py-2.5 px-4">Hari Paling Banyak Keluar</th>
-                    <th className="py-2.5 px-4 text-right">Nominal Hari Itu</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#DCE1DC] text-sm">
-                  {weeklyRecapRows.map((row) => {
-                    const isSelected = effectiveWeek === row.num;
-                    return (
-                      <tr
-                        key={row.num}
-                        onClick={() => setSelectedWeek(row.num)}
-                        className={`cursor-pointer transition-colors ${
-                          isSelected ? "bg-[#E3EDE9]/70" : "hover:bg-[#F7F8F5]"
-                        }`}
-                      >
-                        <td className="py-3 px-4 whitespace-nowrap">
-                          <span className="font-bold text-[#252B28]">
-                            Mgg {row.num}
-                          </span>
-                          <span className="text-xs text-[#4A5450] ml-2">
-                            ({row.rentang})
-                          </span>
-                        </td>
-                        <td className="py-3 px-4 text-right font-num font-semibold text-[#123C32] whitespace-nowrap">
-                          +{formatRupiah(row.pemasukan)}
-                        </td>
-                        <td className="py-3 px-4 text-right font-num font-semibold text-[#991B1B] whitespace-nowrap">
-                          -{formatRupiah(row.pengeluaran)}
-                        </td>
-                        <td className="py-3 px-4 whitespace-nowrap">
-                          {row.peakAmount > 0 ? (
-                            <span className="px-2 py-0.5 rounded-md bg-[#FCE8E8] text-[#991B1B] text-xs font-semibold">
-                              {row.peakLabel}
-                            </span>
-                          ) : (
-                            <span className="text-xs text-[#4A5450]">
-                              {row.peakLabel}
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 text-right font-num font-bold text-[#991B1B] whitespace-nowrap">
-                          {row.peakAmount > 0
-                            ? formatRupiah(row.peakAmount)
-                            : "-"}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
         </section>
       )}
 
+      {/* Grafik 2 & 3: Tren Sisa Uang + Kategori */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="bg-white p-5 rounded-xl border border-[#DCE1DC]">
           <div className="mb-4">
             <h2 className="text-base font-bold text-[#252B28]">
               {trendView === "monthly"
-                ? `Tren Sisa Uang Rekapan Bulanan (${periodLabel})`
-                : `Tren Selisih Arus Kas Mingguan (${periodLabel})`}
+                ? `Tren Sisa Uang per Bulan (${periodLabel})`
+                : `Tren Selisih Kas Mingguan (${periodLabel})`}
             </h2>
             <p className="text-xs text-[#4A5450]">
               {trendView === "monthly"
-                ? "Akumulasi sisa saldo dari akun utama yang tercatat otomatis setiap tutup buku."
-                : "Pergerakan selisih pemasukan dikurangi pengeluaran tiap minggu beserta kumulatifnya."}
+                ? "Sisa bersih setiap bulan yang tersimpan ke Tabungan Sisa tanpa mencampuri bulan berikutnya."
+                : "Pergerakan selisih kas per minggu pada bulan terpilih."}
             </p>
           </div>
 
@@ -1003,7 +961,7 @@ export default function ReportDashboard({
                 margin={{ top: 10, right: 12, left: 0, bottom: 0 }}
               >
                 <defs>
-                  <linearGradient id="rekapanGrad" x1="0" y1="0" x2="0" y2="1">
+                  <linearGradient id="saldoGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="#B8D978" stopOpacity={0.75} />
                     <stop offset="95%" stopColor="#B8D978" stopOpacity={0.05} />
                   </linearGradient>
@@ -1030,24 +988,20 @@ export default function ReportDashboard({
                 <Legend wrapperStyle={{ fontSize: "12px" }} />
                 <Area
                   type="monotone"
-                  dataKey="trenAkumulasi"
+                  dataKey="sisaPeriode"
                   name={
                     trendView === "monthly"
-                      ? "Akumulasi Sisa"
-                      : "Selisih Kumulatif"
+                      ? "Sisa per Bulan"
+                      : "Selisih per Minggu"
                   }
                   stroke="#123C32"
                   strokeWidth={2.5}
-                  fill="url(#rekapanGrad)"
+                  fill="url(#saldoGrad)"
                 />
                 <Area
                   type="monotone"
-                  dataKey="trenPeriode"
-                  name={
-                    trendView === "monthly"
-                      ? "Sisa Masuk per Bulan"
-                      : "Selisih per Minggu"
-                  }
+                  dataKey="akumulasiSisa"
+                  name="Akumulasi Tahun Ini"
                   stroke="#7FA650"
                   strokeWidth={2}
                   fill="none"
@@ -1148,79 +1102,90 @@ export default function ReportDashboard({
         </section>
       </div>
 
+      {/* Tabel Rekap Bulanan Terpisah (Tanpa Carryover) */}
       <section className="bg-white rounded-xl border border-[#DCE1DC] overflow-hidden">
-        <div className="p-5 border-b border-[#DCE1DC] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div className="p-5 border-b border-[#DCE1DC] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-bold text-[#252B28]">
-              Arsip Rekapan Tutup Buku ({selectedYear})
+              Rekap Bulanan ({selectedYear}) — {activeAccountLabel}
             </h2>
             <p className="text-xs text-[#4A5450]">
-              Catatan resmi setiap pergantian bulan saat saldo direset ke Rp0
-              dan sisa uang langsung masuk ke rekapan.
+              Setiap bulan dihitung terpisah mulai dari Rp0. Sisa bulan lalu
+              disimpan ke Tabungan Sisa dan tidak mencampuri bulan berikutnya.
             </p>
           </div>
-          <span className="self-start sm:self-auto px-2.5 py-1 text-[11px] font-bold rounded-md bg-[#E3EDE9] text-[#123C32]">
-            {yearRecaps.length} Bulan Terekap
-          </span>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="px-2.5 py-1 text-[11px] font-bold rounded-md bg-[#E3EDE9] text-[#123C32]">
+              Terpisah per Bulan
+            </span>
+            <button
+              type="button"
+              onClick={handleDownloadMonthlyRecapCsv}
+              disabled={safeMonthlyRecaps.length === 0}
+              className="min-h-[36px] px-3 py-1.5 text-xs font-semibold bg-[#EEF1EC] hover:bg-[#DCE1DC] disabled:opacity-50 disabled:cursor-not-allowed text-[#123C32] rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Download size={14} />
+              <span>Download CSV Rekap</span>
+            </button>
+          </div>
         </div>
 
-        {yearRecaps.length === 0 ? (
-          <div className="p-8 text-center text-sm text-[#4A5450]">
-            Belum ada arsip tutup buku untuk tahun {selectedYear}. Arsip akan
-            terbentuk otomatis setiap tanggal 1 bulan baru, atau klik{" "}
-            <strong>Tutup Buku Bulan Ini</strong> untuk uji coba.
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-[#EEF1EC] border-b border-[#DCE1DC] text-xs font-bold uppercase text-[#252B28]">
-                  <th className="py-3 px-4">Periode</th>
-                  <th className="py-3 px-4 text-right">Pemasukan</th>
-                  <th className="py-3 px-4 text-right">Pengeluaran</th>
-                  <th className="py-3 px-4 text-right">Sisa Masuk Rekapan</th>
-                  <th className="py-3 px-4">Rincian Akun Direset</th>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-[#EEF1EC] border-b border-[#DCE1DC] text-xs font-bold uppercase text-[#252B28]">
+                <th className="py-3 px-4">Bulan</th>
+                <th className="py-3 px-4 text-right">Pemasukan</th>
+                <th className="py-3 px-4 text-right">Tarik Sisa</th>
+                <th className="py-3 px-4 text-right">Pengeluaran</th>
+                <th className="py-3 px-4 text-right">Sisa Bulan Ini</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#DCE1DC] text-sm">
+              {safeMonthlyRecaps.map((rec) => (
+                <tr key={rec.month} className="hover:bg-[#F7F8F5]">
+                  <td className="py-3.5 px-4 whitespace-nowrap">
+                    <span className="font-bold text-[#252B28]">
+                      {MONTH_FULL_NAMES[rec.month - 1]}
+                    </span>
+                    {rec.modal_awal > 0 && (
+                      <span className="block text-[11px] text-[#4A5450]">
+                        + Saldo awal akun baru {formatRupiah(rec.modal_awal)}
+                      </span>
+                    )}
+                  </td>
+                  <td className="py-3.5 px-4 text-right font-num font-semibold text-[#123C32] whitespace-nowrap">
+                    {rec.pemasukan > 0
+                      ? `+${formatRupiah(rec.pemasukan)}`
+                      : formatRupiah(0)}
+                  </td>
+                  <td className="py-3.5 px-4 text-right font-num font-semibold text-[#1D4ED8] whitespace-nowrap">
+                    {rec.tarik_sisa > 0
+                      ? `+${formatRupiah(rec.tarik_sisa)}`
+                      : formatRupiah(0)}
+                  </td>
+                  <td className="py-3.5 px-4 text-right font-num font-semibold text-[#991B1B] whitespace-nowrap">
+                    {rec.pengeluaran > 0
+                      ? `-${formatRupiah(rec.pengeluaran)}`
+                      : formatRupiah(0)}
+                  </td>
+                  <td
+                    className={`py-3.5 px-4 text-right font-num font-bold whitespace-nowrap ${
+                      rec.sisa_bulan < 0
+                        ? "text-[#991B1B]"
+                        : rec.sisa_bulan > 0
+                        ? "text-[#123C32]"
+                        : "text-[#252B28]"
+                    }`}
+                  >
+                    {formatRupiah(rec.sisa_bulan)}
+                  </td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-[#DCE1DC] text-sm">
-                {yearRecaps.map((rec) => (
-                  <tr key={rec.id} className="hover:bg-[#F7F8F5]">
-                    <td className="py-3.5 px-4 font-bold text-[#252B28] whitespace-nowrap">
-                      {MONTH_NAMES[rec.month - 1]} {rec.year}
-                    </td>
-                    <td className="py-3.5 px-4 text-right font-num font-semibold text-[#123C32] whitespace-nowrap">
-                      +{formatRupiah(Number(rec.total_income))}
-                    </td>
-                    <td className="py-3.5 px-4 text-right font-num font-semibold text-[#991B1B] whitespace-nowrap">
-                      -{formatRupiah(Number(rec.total_expense))}
-                    </td>
-                    <td className="py-3.5 px-4 text-right font-num font-bold text-[#123C32] whitespace-nowrap">
-                      {formatRupiah(Number(rec.swept_amount))}
-                    </td>
-                    <td className="py-3.5 px-4 text-xs text-[#4A5450]">
-                      {Array.isArray(rec.account_snapshots) &&
-                      rec.account_snapshots.length > 0 ? (
-                        <div className="flex flex-wrap gap-1.5">
-                          {rec.account_snapshots.map((snap, idx) => (
-                            <span
-                              key={idx}
-                              className="px-2 py-0.5 rounded bg-[#EEF1EC] text-[#252B28] font-medium"
-                            >
-                              {snap.account_name}:{" "}
-                              {formatRupiah(Number(snap.swept_amount))}
-                            </span>
-                          ))}
-                        </div>
-                      ) : (
-                        <span>Saldo akun Rp0</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+              ))}
+            </tbody>
+          </table>
+        </div>
       </section>
     </div>
   );

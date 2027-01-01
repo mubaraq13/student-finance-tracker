@@ -3,6 +3,30 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { formatRupiah, formatDateID } from "@/lib/utils";
 import DashboardCharts from "@/components/dashboard/DashboardCharts";
+import SavingsWithdrawCard, {
+  SavingsSummaryData,
+  SavingsWithdrawalItem,
+} from "@/components/shared/SavingsWithdrawCard";
+
+interface AccountSummaryRow {
+  id: string;
+  name: string;
+  type: string;
+  initial_balance: number;
+  total_income: number;
+  total_expense: number;
+  withdrawn_savings: number;
+  current_balance: number;
+}
+
+interface MonthlyIsolatedRow {
+  month: number;
+  modal_awal: number;
+  pemasukan: number;
+  tarik_sisa: number;
+  pengeluaran: number;
+  sisa_bulan: number;
+}
 
 function getRelationName(rel: unknown, fallback: string): string {
   if (Array.isArray(rel)) {
@@ -21,89 +45,145 @@ export default async function DashboardPage() {
     redirect("/login");
   }
 
-  const [accountsRes, transactionsRes] = await Promise.all([
-    supabase
-      .from("accounts")
-      .select("*")
-      .eq("user_id", user.id)
-      .order("created_at", { ascending: true }),
-    supabase
-      .from("transactions")
-      .select("*, accounts(name), categories(name)")
-      .eq("user_id", user.id)
-      .order("transaction_date", { ascending: false }),
-  ]);
-
-  const accounts = accountsRes.data || [];
-  const transactions = transactionsRes.data || [];
-  const fetchError = accountsRes.error || transactionsRes.error;
-
-  // Gunakan zona waktu WIB agar pergantian bulan di Vercel selalu akurat
   const now = new Date();
   const todayWib = now.toLocaleDateString("en-CA", {
     timeZone: "Asia/Jakarta",
   });
   const currentYear = Number(todayWib.slice(0, 4));
-  const currentMonth = Number(todayWib.slice(5, 7)) - 1; // 0-11
+  const currentMonthNum = Number(todayWib.slice(5, 7));
+  const lastDayNum = new Date(
+    Date.UTC(currentYear, currentMonthNum, 0)
+  ).getUTCDate();
+  const firstDayOfMonth = `${currentYear}-${String(currentMonthNum).padStart(
+    2,
+    "0"
+  )}-01`;
+  const lastDayOfMonth = `${currentYear}-${String(currentMonthNum).padStart(
+    2,
+    "0"
+  )}-${String(lastDayNum).padStart(2, "0")}`;
+
   const currentPeriodLabel = now.toLocaleDateString("id-ID", {
     month: "long",
     year: "numeric",
     timeZone: "Asia/Jakarta",
   });
 
-  // 1. Hitung sisa saldo riil per akun aktif (Saldo Awal + Masuk - Keluar)
-  const accountBalances: Record<string, number> = {};
+  const [
+    accountsRes,
+    monthlyRes,
+    savingsRes,
+    withdrawalsRes,
+    yearTxRes,
+    recentTxRes,
+  ] = await Promise.all([
+    supabase.rpc("get_account_balances_summary"),
+    supabase.rpc("get_monthly_recap_isolated", {
+      p_year: currentYear,
+      p_account_id: null,
+    }),
+    supabase.rpc("get_savings_summary"),
+    supabase
+      .from("savings_withdrawals")
+      .select("id, account_id, amount, withdrawal_date, description, accounts(name)")
+      .eq("user_id", user.id)
+      .gte("withdrawal_date", firstDayOfMonth)
+      .lte("withdrawal_date", lastDayOfMonth)
+      .order("withdrawal_date", { ascending: false })
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("transactions")
+      .select("*, accounts(name), categories(name)")
+      .eq("user_id", user.id)
+      .in("type", ["income", "expense"])
+      .gte("transaction_date", `${currentYear}-01-01`)
+      .lte("transaction_date", `${currentYear}-12-31`)
+      .order("transaction_date", { ascending: false }),
+    supabase
+      .from("transactions")
+      .select("*, accounts(name), categories(name)")
+      .eq("user_id", user.id)
+      .gte("transaction_date", firstDayOfMonth)
+      .lte("transaction_date", lastDayOfMonth)
+      .order("transaction_date", { ascending: false })
+      .order("created_at", { ascending: false })
+      .limit(6),
+  ]);
+
+  const accounts: AccountSummaryRow[] = (accountsRes.data || []).map(
+    (a: any) => ({
+      id: a.id,
+      name: a.name,
+      type: a.type,
+      initial_balance: Number(a.initial_balance) || 0,
+      total_income: Number(a.total_income) || 0,
+      total_expense: Number(a.total_expense) || 0,
+      withdrawn_savings: Number(a.withdrawn_savings) || 0,
+      current_balance: Number(a.current_balance) || 0,
+    })
+  );
+
+  const accountNameMap: Record<string, string> = {};
   accounts.forEach((acc) => {
-    accountBalances[acc.id] = Number(acc.initial_balance || 0);
+    accountNameMap[acc.id] = acc.name;
   });
 
-  let totalIncomeThisMonth = 0;
-  let totalExpenseThisMonth = 0;
-  const realTransactions: typeof transactions = [];
-
-  transactions.forEach((tx) => {
-    const amount = Number(tx.amount) || 0;
-    const categoryName = getRelationName(tx.categories, "");
-    const isSweep = categoryName.toLowerCase().includes("sweep");
-
-    // Mutasi akun tetap menghitung semua transaksi pada akun aktif tersebut
-    if (accountBalances[tx.account_id] !== undefined) {
-      if (tx.type === "income") {
-        accountBalances[tx.account_id] += amount;
-      } else {
-        accountBalances[tx.account_id] -= amount;
-      }
-    }
-
-    // Kecualikan mutasi internal Sweep dari metrik & grafik transaksi harian
-    if (!isSweep) {
-      realTransactions.push(tx);
-
-      if (tx.transaction_date) {
-        const parts = tx.transaction_date.split("-");
-        const txYear = Number(parts[0]);
-        const txMonth = Number(parts[1]) - 1;
-        if (txYear === currentYear && txMonth === currentMonth) {
-          if (tx.type === "income") totalIncomeThisMonth += amount;
-          if (tx.type === "expense") totalExpenseThisMonth += amount;
-        }
-      }
-    }
-  });
-
-  const totalInitialBalance = accounts.reduce(
-    (sum, acc) => sum + Number(acc.initial_balance || 0),
-    0
+  const monthlyRecaps: MonthlyIsolatedRow[] = (monthlyRes.data || []).map(
+    (r: any) => ({
+      month: Number(r.month),
+      modal_awal: Number(r.modal_awal) || 0,
+      pemasukan: Number(r.pemasukan) || 0,
+      tarik_sisa: Number(r.tarik_sisa) || 0,
+      pengeluaran: Number(r.pengeluaran) || 0,
+      sisa_bulan: Number(r.sisa_bulan) || 0,
+    })
   );
 
-  // Total Saldo Kas Aktif = jumlah sisa uang riil dari seluruh akun kas yang aktif
-  const totalNetBalance = Object.values(accountBalances).reduce(
-    (sum, bal) => sum + bal,
-    0
+  const currentMonthRow = monthlyRecaps.find(
+    (r) => r.month === currentMonthNum
   );
 
+  const totalIncomeThisMonth = currentMonthRow?.pemasukan ?? 0;
+  const totalExpenseThisMonth = currentMonthRow?.pengeluaran ?? 0;
+  const totalWithdrawnThisMonth = currentMonthRow?.tarik_sisa ?? 0;
   const monthlyNetDiff = totalIncomeThisMonth - totalExpenseThisMonth;
-  const recentTransactions = realTransactions.slice(0, 6);
+
+  const totalMonthlyBalance = accounts.reduce(
+    (sum, acc) => sum + acc.current_balance,
+    0
+  );
+
+  const rawSavings = Array.isArray(savingsRes.data)
+    ? savingsRes.data[0]
+    : savingsRes.data;
+
+  const savings: SavingsSummaryData = {
+    previous_months_surplus: Number(rawSavings?.previous_months_surplus) || 0,
+    withdrawn_this_month: Number(rawSavings?.withdrawn_this_month) || 0,
+    available_savings: Number(rawSavings?.available_savings) || 0,
+  };
+
+  const recentWithdrawals: SavingsWithdrawalItem[] = (
+    withdrawalsRes.data || []
+  ).map((w: any) => ({
+    id: w.id,
+    account_id: w.account_id,
+    account_name:
+      getRelationName(w.accounts, "") || accountNameMap[w.account_id] || "Kas",
+    amount: Number(w.amount) || 0,
+    withdrawal_date: w.withdrawal_date,
+    description: w.description || "Penarikan dari Tabungan Sisa",
+  }));
+
+  const yearTransactions = yearTxRes.data || [];
+  const recentTransactions = recentTxRes.data || [];
+  const fetchError =
+    accountsRes.error ||
+    monthlyRes.error ||
+    savingsRes.error ||
+    withdrawalsRes.error ||
+    yearTxRes.error ||
+    recentTxRes.error;
 
   return (
     <div className="space-y-6">
@@ -111,7 +191,7 @@ export default async function DashboardPage() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-[#DCE1DC] pb-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-[#4A5450]">
-            Ringkasan Posisi Kas
+            Ringkasan Posisi Kas · {currentPeriodLabel}
           </p>
           <h1 className="text-2xl font-bold text-[#252B28] mt-0.5">
             Dashboard Keuangan
@@ -127,7 +207,6 @@ export default async function DashboardPage() {
         </div>
       </div>
 
-      {/* Error State */}
       {fetchError && (
         <div
           role="alert"
@@ -137,16 +216,15 @@ export default async function DashboardPage() {
         </div>
       )}
 
-      {/* FOCAL POINT: Panel Utama Saldo Bersih + Ringkasan Bulan Ini */}
+      {/* FOCAL POINT: Panel Utama Saldo Bulan Ini + Pemasukan/Pengeluaran */}
       <section
         aria-label="Metrik Utama Keuangan"
         className="grid grid-cols-1 lg:grid-cols-12 gap-4"
       >
-        {/* Kartu Utama Deep Emerald */}
         <div className="lg:col-span-6 bg-[#123C32] text-white p-6 rounded-xl border border-[#123C32] flex flex-col justify-between">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-[#B8D978]">
-              Total Saldo Kas Aktif
+              Saldo Kas Bulan Ini ({currentPeriodLabel})
             </span>
             <span className="px-2.5 py-1 rounded-md bg-[#B8D978] text-[#123C32] text-xs font-bold">
               {accounts.length} Akun Kas
@@ -155,23 +233,20 @@ export default async function DashboardPage() {
 
           <div className="my-5">
             <p className="text-3xl sm:text-4xl font-bold tracking-tight font-num">
-              {formatRupiah(totalNetBalance)}
+              {formatRupiah(totalMonthlyBalance)}
             </p>
             <p className="text-xs text-[#E3EDE9] mt-1.5">
-              Sisa uang aktif dari saldo awal ({formatRupiah(totalInitialBalance)})
-              ditambah pemasukan dan dikurangi pengeluaran.
+              Terpisah dari sisa bulan lalu.
+              {totalWithdrawnThisMonth > 0
+                ? ` Termasuk penarikan dari Tabungan Sisa sebesar ${formatRupiah(
+                    totalWithdrawnThisMonth
+                  )}.`
+                : " Mulai bersih di tanggal 1 setiap bulannya."}
             </p>
-            {totalNetBalance < 0 && (
-              <p className="text-[11px] text-[#FDE68A] mt-2">
-                Saldo minus karena total pengeluaran lebih besar dari saldo awal +
-                pemasukan. Cek saldo awal di menu Akun Kas atau hapus transaksi
-                uji coba.
-              </p>
-            )}
           </div>
 
           <div className="pt-4 border-t border-white/15 flex items-center justify-between text-xs">
-            <span className="text-[#E3EDE9]">Selisih Kas Bulan Ini:</span>
+            <span className="text-[#E3EDE9]">Selisih Pemasukan &amp; Pengeluaran:</span>
             <span className="font-bold font-num text-[#B8D978]">
               {monthlyNetDiff >= 0 ? "+" : "-"}
               {formatRupiah(Math.abs(monthlyNetDiff))}
@@ -179,7 +254,6 @@ export default async function DashboardPage() {
           </div>
         </div>
 
-        {/* Dua Panel Pendukung: Pemasukan & Pengeluaran Bulan Ini */}
         <div className="lg:col-span-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="bg-white p-5 rounded-xl border border-[#DCE1DC] flex flex-col justify-between">
             <div>
@@ -211,20 +285,27 @@ export default async function DashboardPage() {
         </div>
       </section>
 
+      {/* Panel Terpisah: Tabungan Sisa Bulan Lalu + Tombol Tarik */}
+      <SavingsWithdrawCard
+        savings={savings}
+        accounts={accounts.map((a) => ({ id: a.id, name: a.name }))}
+        recentWithdrawals={recentWithdrawals}
+        periodLabel={currentPeriodLabel}
+      />
+
       {/* Grafik Visualisasi */}
-      <DashboardCharts transactions={realTransactions} />
+      <DashboardCharts transactions={yearTransactions} />
 
       {/* Komposisi Bawah: Rincian Saldo per Akun Kas & Mutasi Terakhir */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Daftar Saldo per Akun Kas */}
         <section className="lg:col-span-5 bg-white rounded-xl border border-[#DCE1DC] p-5">
           <div className="flex items-center justify-between mb-4 pb-3 border-b border-[#DCE1DC]">
             <div>
               <h2 className="text-base font-bold text-[#252B28]">
-                Posisi Saldo Akun Kas
+                Saldo Akun Bulan Ini
               </h2>
               <p className="text-xs text-[#4A5450]">
-                Saldo riil per dompet/rekening
+                Khusus mutasi periode {currentPeriodLabel}
               </p>
             </div>
             <Link
@@ -249,48 +330,46 @@ export default async function DashboardPage() {
             </div>
           ) : (
             <div className="divide-y divide-[#DCE1DC]">
-              {accounts.map((acc) => {
-                const bal = accountBalances[acc.id] ?? 0;
-                return (
-                  <div
-                    key={acc.id}
-                    className="py-3 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-[#252B28] truncate">
-                        {acc.name}
-                      </p>
-                      <p className="text-xs text-[#4A5450] capitalize">
-                        {acc.type === "bank"
-                          ? "Rekening Bank"
-                          : acc.type === "ewallet"
-                          ? "E-Wallet"
-                          : "Uang Tunai"}
-                      </p>
-                    </div>
-                    <p
-                      className={`text-sm font-bold font-num shrink-0 ${
-                        bal < 0 ? "text-[#991B1B]" : "text-[#252B28]"
-                      }`}
-                    >
-                      {formatRupiah(bal)}
+              {accounts.map((acc) => (
+                <div
+                  key={acc.id}
+                  className="py-3 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-[#252B28] truncate">
+                      {acc.name}
+                    </p>
+                    <p className="text-xs text-[#4A5450] capitalize">
+                      {acc.type === "bank"
+                        ? "Rekening Bank"
+                        : acc.type === "ewallet"
+                        ? "E-Wallet"
+                        : "Uang Tunai"}
                     </p>
                   </div>
-                );
-              })}
+                  <p
+                    className={`text-sm font-bold font-num shrink-0 ${
+                      acc.current_balance < 0
+                        ? "text-[#991B1B]"
+                        : "text-[#252B28]"
+                    }`}
+                  >
+                    {formatRupiah(acc.current_balance)}
+                  </p>
+                </div>
+              ))}
             </div>
           )}
         </section>
 
-        {/* Mutasi Transaksi Terakhir */}
         <section className="lg:col-span-7 bg-white rounded-xl border border-[#DCE1DC] p-5">
           <div className="flex items-center justify-between mb-4 pb-3 border-b border-[#DCE1DC]">
             <div>
               <h2 className="text-base font-bold text-[#252B28]">
-                Mutasi Transaksi Terbaru
+                Mutasi Transaksi Bulan Ini
               </h2>
               <p className="text-xs text-[#4A5450]">
-                6 aktivitas pencatatan terakhir
+                6 aktivitas pencatatan terakhir ({currentPeriodLabel})
               </p>
             </div>
             <Link
@@ -304,7 +383,7 @@ export default async function DashboardPage() {
           {recentTransactions.length === 0 ? (
             <div className="py-8 text-center">
               <p className="text-sm text-[#4A5450] mb-3">
-                Belum ada catatan transaksi di buku kasmu.
+                Belum ada catatan transaksi pada bulan {currentPeriodLabel}.
               </p>
               <Link
                 href="/transactions"
@@ -316,8 +395,29 @@ export default async function DashboardPage() {
           ) : (
             <div className="divide-y divide-[#DCE1DC]">
               {recentTransactions.map((tx) => {
-                const categoryName = getRelationName(tx.categories, "Umum");
-                const accountName = getRelationName(tx.accounts, "Kas");
+                const isTransfer = tx.type === "transfer";
+                const categoryName = isTransfer
+                  ? "Transfer Antar Akun"
+                  : getRelationName(tx.categories, "Umum");
+                const fromAccount =
+                  getRelationName(tx.accounts, "") ||
+                  accountNameMap[tx.account_id] ||
+                  "Kas";
+                const accountLabel = isTransfer
+                  ? `${fromAccount} → ${
+                      (tx.to_account_id && accountNameMap[tx.to_account_id]) ||
+                      "Akun Tujuan"
+                    }`
+                  : fromAccount;
+                const amountClass =
+                  tx.type === "income"
+                    ? "text-[#123C32]"
+                    : isTransfer
+                    ? "text-[#1D4ED8]"
+                    : "text-[#991B1B]";
+                const amountPrefix =
+                  tx.type === "income" ? "+" : isTransfer ? "⇄ " : "-";
+
                 return (
                   <div
                     key={tx.id}
@@ -329,17 +429,13 @@ export default async function DashboardPage() {
                       </p>
                       <p className="text-xs text-[#4A5450] truncate">
                         {formatDateID(tx.transaction_date)} · {categoryName} ·{" "}
-                        {accountName}
+                        {accountLabel}
                       </p>
                     </div>
                     <span
-                      className={`text-sm font-bold font-num shrink-0 ${
-                        tx.type === "income"
-                          ? "text-[#123C32]"
-                          : "text-[#991B1B]"
-                      }`}
+                      className={`text-sm font-bold font-num shrink-0 ${amountClass}`}
                     >
-                      {tx.type === "income" ? "+" : "-"}
+                      {amountPrefix}
                       {formatRupiah(Number(tx.amount))}
                     </span>
                   </div>

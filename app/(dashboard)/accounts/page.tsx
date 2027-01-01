@@ -1,62 +1,72 @@
+import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import AccountManager from "@/components/accounts/AccountManager";
 
 // Force dinamis agar data selalu baru ketika dimuat
 export const dynamic = "force-dynamic";
 
+interface AccountSummaryRow {
+  id: string;
+  initial_balance: number;
+  total_income: number;
+  total_expense: number;
+  current_balance: number;
+}
+
 export default async function AccountsPage() {
   const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
 
-  // 1. Ambil semua akun kas milik pengguna ini (RLS akan mengamankannya)
-  const { data: accountsData, error: accountsError } = await supabase
-    .from("accounts")
-    .select("*")
-    .order("created_at", { ascending: true });
+  if (!user) {
+    redirect("/login");
+  }
 
-  // 2. Jika ada error pengambilan data akun, tampilkan pesan darurat
-  if (accountsError) {
+  // Ambil metadata akun & hasil hitung SUM saldo dari database secara paralel
+  const [accountsRes, summaryRes] = await Promise.all([
+    supabase
+      .from("accounts")
+      .select("*")
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: true }),
+    supabase.rpc("get_account_balances_summary"),
+  ]);
+
+  const fetchError = accountsRes.error || summaryRes.error;
+  if (fetchError) {
     return (
       <div className="p-4 bg-[#FCE8E8] border border-[#991B1B]/30 rounded-xl text-[#991B1B] text-sm">
         <p className="font-bold">Gagal memuat daftar akun kas.</p>
-        <p className="mt-1">{accountsError.message}</p>
+        <p className="mt-1">{fetchError.message}</p>
       </div>
     );
   }
 
-  // 3. Ambil data total transaksi (untuk menghitung saldo saat ini per akun)
-  const { data: txData } = await supabase
-    .from("transactions")
-    .select("account_id, amount, type");
+  const summaryMap = new Map<string, AccountSummaryRow>();
+  for (const row of (summaryRes.data || []) as AccountSummaryRow[]) {
+    summaryMap.set(row.id, {
+      id: row.id,
+      initial_balance: Number(row.initial_balance) || 0,
+      total_income: Number(row.total_income) || 0,
+      total_expense: Number(row.total_expense) || 0,
+      current_balance: Number(row.current_balance) || 0,
+    });
+  }
 
-  // 4. Hitung Saldo Riil (*Current Balance*) untuk setiap akun
-  const accountsWithBalance = (accountsData || []).map((acc) => {
-    // FIX NaN: Paksa menjadi Number, jika falsy/null jadikan 0
+  const accountsWithBalance = (accountsRes.data || []).map((acc) => {
     const initialBalance = Number(acc.initial_balance) || 0;
-    let currentBal = initialBalance;
-
-    if (txData) {
-      txData.forEach((tx) => {
-        if (tx.account_id === acc.id) {
-          if (tx.type === "income") {
-            currentBal += Number(tx.amount);
-          } else {
-            currentBal -= Number(tx.amount);
-          }
-        }
-      });
-    }
+    const summary = summaryMap.get(acc.id);
 
     return {
       ...acc,
-      // Pastikan property ini tersimpan kembali sebagai angka murni
       initial_balance: initialBalance,
-      current_balance: currentBal,
+      current_balance: summary ? summary.current_balance : initialBalance,
     };
   });
 
   return (
     <div>
-      {/* Panggil komponen Manager UI Fintech Modern */}
       <AccountManager accounts={accountsWithBalance} />
     </div>
   );

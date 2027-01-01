@@ -18,9 +18,6 @@ export default async function DashboardLayout({
     redirect("/login");
   }
 
-  // Otomatis cek & jalankan tutup buku bulan lalu jika sudah masuk bulan baru
-  await supabase.rpc("check_and_run_my_monthly_recap");
-
   const email = user.email || "Mahasiswa";
   const initials = email.substring(0, 2).toUpperCase();
 

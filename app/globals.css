@@ -1,37 +1,176 @@
 @import "tailwindcss";
 
-:root {
-  --bg-canvas: #F7F8F5;
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  --font-heading: var(--font-plus-jakarta), "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-body: var(--font-ibm-plex), "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+
+  /* Neutrals - Mode Siang (Daylight Paper) */
+  --bg-canvas: #F7F6F2;
   --bg-surface: #FFFFFF;
-  --bg-muted: #EEF1EC;
-  --border-subtle: #DCE1DC;
-  --brand-emerald: #123C32;
-  --brand-emerald-hover: #0D2B24;
-  --accent-lime: #B8D978;
-  --text-primary: #252B28;
-  --text-secondary: #4A5450;
-  --income-text: #123C32;
-  --income-bg: #E3EDE9;
-  --expense-text: #991B1B;
-  --expense-bg: #FCE8E8;
+  --bg-surface-subtle: #EFECE6;
+  --bg-surface-hover: #E7E3DB;
+
+  --text-primary: #141918;
+  --text-secondary: #4A5250;
+  --text-muted: #5C6562;
+  --text-on-primary: #FFFFFF;
+  --text-on-accent: #FFFFFF;
+
+  --border-subtle: #DCD7CE;
+  --border-interactive: #736D63;
+
+  /* Core Brand & Accent (2 inti + 1 aksen) */
+  --color-primary: #0F5E4D;
+  --color-primary-hover: #0B4A3C;
+  --color-primary-soft: #E5F2EE;
+
+  --color-secondary: #1E3A5F;
+  --color-secondary-soft: #E8EEF5;
+
+  --color-accent: #B84A14;
+  --color-accent-hover: #9C3D0F;
+  --color-accent-soft: #FBECE4;
+
+  /* Semantic Status (selalu dipasangkan dengan ikon atau label teks) */
+  --status-income: #166534;
+  --status-income-soft: #E8F5EC;
+  --status-warning: #9A5B00;
+  --status-warning-soft: #FEF4E2;
+  --status-deficit: #B91C1C;
+  --status-deficit-soft: #FDECEC;
+
+  /* Radius & Elevation */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+
+  --focus-ring: #0F5E4D;
+  --shadow-popover: 0 8px 20px rgba(20, 25, 24, 0.08);
+  --shadow-modal: 0 20px 40px rgba(20, 25, 24, 0.14);
+  --glass-overlay: rgba(247, 246, 242, 0.86);
 }
 
-html,
-body {
-  background-color: var(--bg-canvas);
-  color: var(--text-primary);
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-  overflow-x: hidden;
-  -webkit-font-smoothing: antialiased;
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Neutrals - Mode Malam (Night Obsidian-Slate) */
+  --bg-canvas: #0D1112;
+  --bg-surface: #151B1D;
+  --bg-surface-subtle: #1E2629;
+  --bg-surface-hover: #263034;
+
+  --text-primary: #F1F5F4;
+  --text-secondary: #B3C0BE;
+  --text-muted: #8E9E9B;
+  --text-on-primary: #0D1112;
+  --text-on-accent: #0D1112;
+
+  --border-subtle: #2A3438;
+  --border-interactive: #607076;
+
+  /* Core Brand & Accent */
+  --color-primary: #34C79B;
+  --color-primary-hover: #4ED5AC;
+  --color-primary-soft: #132D26;
+
+  --color-secondary: #7DA6D9;
+  --color-secondary-soft: #192636;
+
+  --color-accent: #F08A51;
+  --color-accent-hover: #F5A070;
+  --color-accent-soft: #311F16;
+
+  /* Semantic Status */
+  --status-income: #4ADE80;
+  --status-income-soft: #12291C;
+  --status-warning: #FBBF24;
+  --status-warning-soft: #2D2310;
+  --status-deficit: #F87171;
+  --status-deficit-soft: #331819;
+
+  /* Elevation & Focus */
+  --focus-ring: #34C79B;
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-modal: 0 24px 48px rgba(0, 0, 0, 0.65);
+  --glass-overlay: rgba(13, 17, 18, 0.82);
 }
 
-/* Motif identitas fintech: setiap angka sejajar presisi */
+@layer base {
+  html {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-body);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    overflow-x: hidden;
+    transition: background-color 180ms ease, color 180ms ease;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-heading);
+    color: var(--text-primary);
+  }
+
+  a[href],
+  button:not(:disabled),
+  summary,
+  select:not(:disabled),
+  label[for],
+  [role="button"],
+  [role="switch"],
+  [role="tab"] {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  select:disabled,
+  input:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+.font-heading {
+  font-family: var(--font-heading);
+}
+
 .font-num {
   font-variant-numeric: tabular-nums;
 }
 
-/* Standar Aksesibilitas Keyboard (R-32) */
-*:focus-visible {
-  outline: 2px solid var(--brand-emerald) !important;
-  outline-offset: 2px !important;
+.surface-panel {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.theme-transition {
+  transition: background-color 180ms ease, color 180ms ease, border-color 180ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
