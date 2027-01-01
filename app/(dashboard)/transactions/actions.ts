@@ -152,8 +152,25 @@ export async function addTransaction(formData: FormData) {
       if (!sourceAcc || !targetAcc) {
         return { error: "Akun asal atau akun tujuan tidak ditemukan." };
       }
-    } else if (!category_id) {
-      return { error: "Pilih Kategori terlebih dahulu." };
+    } else {
+      if (!category_id) {
+        return { error: "Pilih Kategori terlebih dahulu." };
+      }
+
+      const { data: ownedCategory, error: catErr } = await supabase
+        .from("categories")
+        .select("id")
+        .eq("id", category_id)
+        .eq("user_id", user.id)
+        .eq("type", rawType)
+        .single();
+
+      if (catErr || !ownedCategory) {
+        const jenisLabel = rawType === "income" ? "Pemasukan" : "Pengeluaran";
+        return {
+          error: `Kategori ${jenisLabel} tidak ditemukan. Buat kategori ${jenisLabel} terlebih dahulu di menu Kategori.`,
+        };
+      }
     }
 
     const deltas: Record<string, number> = {};
@@ -245,8 +262,25 @@ export async function updateTransaction(formData: FormData) {
       if (to_account_id === account_id) {
         return { error: "Akun asal dan akun tujuan transfer tidak boleh sama." };
       }
-    } else if (!category_id) {
-      return { error: "Pilih Kategori terlebih dahulu." };
+    } else {
+      if (!category_id) {
+        return { error: "Pilih Kategori terlebih dahulu." };
+      }
+
+      const { data: ownedCategory, error: catErr } = await supabase
+        .from("categories")
+        .select("id")
+        .eq("id", category_id)
+        .eq("user_id", user.id)
+        .eq("type", rawType)
+        .single();
+
+      if (catErr || !ownedCategory) {
+        const jenisLabel = rawType === "income" ? "Pemasukan" : "Pengeluaran";
+        return {
+          error: `Kategori ${jenisLabel} tidak ditemukan. Buat kategori ${jenisLabel} terlebih dahulu di menu Kategori.`,
+        };
+      }
     }
 
     const { data: existingTx, error: fetchErr } = await supabase

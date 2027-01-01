@@ -456,6 +456,25 @@ export default function TransactionManager({
         </div>
       )}
 
+      {accounts.length > 0 && categories.length === 0 && (
+        <div
+          role="alert"
+          className="p-4 bg-[#EEF1EC] border border-[#123C32] rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <p className="text-[#252B28] text-sm">
+            Kamu belum membuat <strong>Kategori</strong>. Buat kategori
+            Pemasukan atau Pengeluaran sendiri terlebih dahulu sebelum mencatat
+            transaksi.
+          </p>
+          <Link
+            href="/categories"
+            className="inline-flex items-center justify-center min-h-[44px] bg-[#123C32] text-white text-xs font-semibold px-4 py-2 rounded-lg shrink-0"
+          >
+            Buat Kategori
+          </Link>
+        </div>
+      )}
+
       {actionAlert && (
         <div
           role="alert"
@@ -1035,27 +1054,43 @@ export default function TransactionManager({
                     >
                       Kategori
                     </label>
-                    <select
-                      key={formType}
-                      id="tx-category"
-                      name="category_id"
-                      required
-                      defaultValue={
-                        activeDefaults?.category_id &&
-                        availableCategories.some(
-                          (c) => c.id === activeDefaults.category_id
-                        )
-                          ? activeDefaults.category_id
-                          : availableCategories[0]?.id || ""
-                      }
-                      className="w-full min-h-[44px] px-3 py-2 text-sm border border-[#DCE1DC] rounded-lg bg-white"
-                    >
-                      {availableCategories.map((cat) => (
-                        <option key={cat.id} value={cat.id}>
-                          {cat.name}
-                        </option>
-                      ))}
-                    </select>
+                    {availableCategories.length === 0 ? (
+                      <div className="min-h-[44px] px-3 py-2 text-xs border border-[#991B1B]/30 bg-[#FCE8E8] text-[#991B1B] rounded-lg flex items-center justify-between gap-2">
+                        <span>
+                          Belum ada kategori{" "}
+                          {formType === "income" ? "Pemasukan" : "Pengeluaran"}.
+                        </span>
+                        <Link
+                          href="/categories"
+                          onClick={closeFormModal}
+                          className="font-bold underline shrink-0"
+                        >
+                          Buat
+                        </Link>
+                      </div>
+                    ) : (
+                      <select
+                        key={formType}
+                        id="tx-category"
+                        name="category_id"
+                        required
+                        defaultValue={
+                          activeDefaults?.category_id &&
+                          availableCategories.some(
+                            (c) => c.id === activeDefaults.category_id
+                          )
+                            ? activeDefaults.category_id
+                            : availableCategories[0]?.id || ""
+                        }
+                        className="w-full min-h-[44px] px-3 py-2 text-sm border border-[#DCE1DC] rounded-lg bg-white"
+                      >
+                        {availableCategories.map((cat) => (
+                          <option key={cat.id} value={cat.id}>
+                            {cat.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </div>
                 </div>
               )}
@@ -1117,8 +1152,12 @@ export default function TransactionManager({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmitting}
-                  className="min-h-[44px] px-5 py-2 text-sm font-semibold bg-[#123C32] text-white rounded-lg hover:bg-[#0D2B24] cursor-pointer disabled:opacity-50"
+                  disabled={
+                    isSubmitting ||
+                    (formType !== "transfer" &&
+                      availableCategories.length === 0)
+                  }
+                  className="min-h-[44px] px-5 py-2 text-sm font-semibold bg-[#123C32] text-white rounded-lg hover:bg-[#0D2B24] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isSubmitting
                     ? "Menyimpan..."

@@ -272,13 +272,12 @@ Jika input adalah pertanyaan tentang saldo/pengeluaran/rekap:
       const matchedCategory =
         categories.find(
           (c) => c.id === parsed.category_id && c.type === txType
-        ) ||
-        categories.find((c) => c.type === txType) ||
-        categories[0];
+        ) || categories.find((c) => c.type === txType);
 
       if (!matchedCategory) {
+        const jenisLabel = txType === "income" ? "Pemasukan" : "Pengeluaran";
         return {
-          error: "Buat minimal 1 Kategori terlebih dahulu di menu Kategori.",
+          error: `Belum ada kategori ${jenisLabel}. Silakan buat kategori ${jenisLabel} terlebih dahulu di menu Kategori.`,
         };
       }
       categoryId = matchedCategory.id;
@@ -427,13 +426,12 @@ Analisa foto yang dikirim dan balas HANYA JSON valid:
       const matchedCategory =
         categories.find(
           (c) => c.id === parsed.category_id && c.type === txType
-        ) ||
-        categories.find((c) => c.type === txType) ||
-        categories[0];
+        ) || categories.find((c) => c.type === txType);
 
       if (!matchedCategory) {
+        const jenisLabel = txType === "income" ? "Pemasukan" : "Pengeluaran";
         return {
-          error: "Buat minimal 1 Kategori terlebih dahulu di menu Kategori.",
+          error: `Belum ada kategori ${jenisLabel}. Silakan buat kategori ${jenisLabel} terlebih dahulu di menu Kategori.`,
         };
       }
       categoryId = matchedCategory.id;
